@@ -1,0 +1,43 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Profils utilisateurs
+    match /users/{uid} {
+      // Tout utilisateur connecté peut LIRE un profil
+      // (nécessaire pour rechercher un pseudo et afficher ses amis).
+      allow read: if request.auth != null;
+
+      // On ne peut créer/modifier QUE son propre document...
+      allow create, update: if request.auth != null && request.auth.uid == uid;
+
+      // ...SAUF le champ "friends" : un ami peut t'ajouter à sa liste et toi à la
+      // sienne (amitié réciproque). On autorise donc une mise à jour qui ne touche
+      // qu'au champ "friends" d'un autre utilisateur.
+      allow update: if request.auth != null
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['friends']);
+
+      allow delete: if false;
+
+      // Historique des appels : chacun ne lit/écrit que le sien.
+      match /history/{recordId} {
+        allow read, create, delete: if request.auth != null && request.auth.uid == uid;
+      }
+    }
+
+    // Sessions d'appel (signalisation WebRTC)
+    match /calls/{callId} {
+      // Seuls l'appelant et l'appelé peuvent lire/écrire la session.
+      allow create: if request.auth != null
+        && request.resource.data.caller == request.auth.uid;
+      allow read, update, delete: if request.auth != null
+        && (resource.data.caller == request.auth.uid
+            || resource.data.callee == request.auth.uid);
+
+      // Candidats ICE (sous-collections)
+      match /{sub}/{candId} {
+        allow read, write: if request.auth != null;
+      }
+    }
+  }
+}

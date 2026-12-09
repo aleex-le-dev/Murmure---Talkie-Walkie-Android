@@ -1,0 +1,22 @@
+# Android / Gradle
+*.iml
+.gradle/
+.idea/
+.DS_Store
+build/
+**/build/
+/captures
+.externalNativeBuild
+.cxx
+local.properties
+
+# Outils téléchargés localement (Gradle portable, logs de build)
+.tools/
+*.log
+
+# Node (Cloud Functions)
+functions/node_modules/
+functions/.firebase/
+
+# NE PAS versionner les secrets Firebase (clé API, config projet)
+app/google-services.json

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Thème de base. Compose gère l'essentiel du style ; ce thème sert au
+         lancement de l'activité (splash) avant que Compose ne prenne la main. -->
+    <style name="Theme.Murmure" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:windowBackground">@color/murmure_bg</item>
+    </style>
+</resources>

@@ -1,0 +1,146 @@
+package com.alex.murmure.call
+
+import android.content.Context
+import org.webrtc.*
+
+/**
+ * Enveloppe WebRTC : crée la connexion pair-à-pair, la piste micro (désactivée par
+ * défaut = muet), et gère offre/réponse/candidats. Audio uniquement, pas de vidéo.
+ *
+ * Le micro n'émet QUE lorsque `setTalking(true)` est appelé (bouton « Parler »).
+ */
+class WebRtcManager(
+    context: Context,
+    private val onLocalIceCandidate: (IceCandidate) -> Unit,
+    private val onConnected: () -> Unit,
+    private val onClosed: () -> Unit,
+) {
+    private val eglBase: EglBase = EglBase.create()
+    private val factory: PeerConnectionFactory
+    private var peerConnection: PeerConnection? = null
+    private var localAudioTrack: AudioTrack? = null
+
+    private val iceServers = listOf(
+        PeerConnection.IceServer.builder("stun:stun.l.google.com:19302").createIceServer(),
+        PeerConnection.IceServer.builder("stun:stun1.l.google.com:19302").createIceServer(),
+        // TURN (recommandé pour traverser tous les réseaux) — à renseigner si besoin :
+        // PeerConnection.IceServer.builder("turn:TON_SERVEUR:3478")
+        //     .setUsername("user").setPassword("pass").createIceServer(),
+    )
+
+    init {
+        PeerConnectionFactory.initialize(
+            PeerConnectionFactory.InitializationOptions.builder(context)
+                .createInitializationOptions()
+        )
+        val encoder = DefaultVideoEncoderFactory(eglBase.eglBaseContext, true, true)
+        val decoder = DefaultVideoDecoderFactory(eglBase.eglBaseContext)
+        factory = PeerConnectionFactory.builder()
+            .setVideoEncoderFactory(encoder)
+            .setVideoDecoderFactory(decoder)
+            .createPeerConnectionFactory()
+    }
+
+    /** Crée la connexion + la piste micro locale (muette au départ). */
+    fun start() {
+        val rtcConfig = PeerConnection.RTCConfiguration(iceServers).apply {
+            sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
+            continualGatheringPolicy =
+                PeerConnection.ContinualGatheringPolicy.GATHER_CONTINUALLY
+        }
+        peerConnection = factory.createPeerConnection(rtcConfig, pcObserver)
+
+        // Source + piste audio (micro)
+        val audioConstraints = MediaConstraints().apply {
+            mandatory.add(MediaConstraints.KeyValuePair("googEchoCancellation", "true"))
+            mandatory.add(MediaConstraints.KeyValuePair("googNoiseSuppression", "true"))
+            mandatory.add(MediaConstraints.KeyValuePair("googAutoGainControl", "true"))
+        }
+        val audioSource = factory.createAudioSource(audioConstraints)
+        localAudioTrack = factory.createAudioTrack("mic0", audioSource).apply {
+            setEnabled(false) // muet tant qu'on n'appuie pas sur « Parler »
+        }
+        peerConnection?.addTrack(localAudioTrack, listOf("stream0"))
+    }
+
+    /** Active/coupe l'émission du micro (bouton « Parler »). */
+    fun setTalking(talking: Boolean) {
+        localAudioTrack?.setEnabled(talking)
+    }
+
+    fun createOffer(onSdp: (String) -> Unit) {
+        val constraints = MediaConstraints()
+        peerConnection?.createOffer(object : SdpObserverAdapter() {
+            override fun onCreateSuccess(desc: SessionDescription) {
+                peerConnection?.setLocalDescription(SdpObserverAdapter(), desc)
+                onSdp(desc.description)
+            }
+        }, constraints)
+    }
+
+    fun createAnswer(onSdp: (String) -> Unit) {
+        val constraints = MediaConstraints()
+        peerConnection?.createAnswer(object : SdpObserverAdapter() {
+            override fun onCreateSuccess(desc: SessionDescription) {
+                peerConnection?.setLocalDescription(SdpObserverAdapter(), desc)
+                onSdp(desc.description)
+            }
+        }, constraints)
+    }
+
+    fun setRemoteOffer(sdp: String, onDone: () -> Unit = {}) =
+        setRemote(SessionDescription(SessionDescription.Type.OFFER, sdp), onDone)
+
+    fun setRemoteAnswer(sdp: String, onDone: () -> Unit = {}) =
+        setRemote(SessionDescription(SessionDescription.Type.ANSWER, sdp), onDone)
+
+    private fun setRemote(desc: SessionDescription, onDone: () -> Unit) {
+        peerConnection?.setRemoteDescription(object : SdpObserverAdapter() {
+            override fun onSetSuccess() = onDone()
+        }, desc)
+    }
+
+    fun addRemoteCandidate(sdpMid: String, sdpMLineIndex: Int, sdp: String) {
+        peerConnection?.addIceCandidate(IceCandidate(sdpMid, sdpMLineIndex, sdp))
+    }
+
+    fun close() {
+        try {
+            localAudioTrack?.dispose()
+            peerConnection?.close()
+            peerConnection = null
+        } catch (_: Exception) {}
+        onClosed()
+    }
+
+    private val pcObserver = object : PeerConnection.Observer {
+        override fun onIceCandidate(candidate: IceCandidate) = onLocalIceCandidate(candidate)
+        override fun onConnectionChange(newState: PeerConnection.PeerConnectionState) {
+            when (newState) {
+                PeerConnection.PeerConnectionState.CONNECTED -> onConnected()
+                PeerConnection.PeerConnectionState.DISCONNECTED,
+                PeerConnection.PeerConnectionState.FAILED,
+                PeerConnection.PeerConnectionState.CLOSED -> onClosed()
+                else -> {}
+            }
+        }
+        override fun onIceCandidatesRemoved(candidates: Array<out IceCandidate>?) {}
+        override fun onSignalingChange(state: PeerConnection.SignalingState?) {}
+        override fun onIceConnectionChange(state: PeerConnection.IceConnectionState?) {}
+        override fun onIceConnectionReceivingChange(receiving: Boolean) {}
+        override fun onIceGatheringChange(state: PeerConnection.IceGatheringState?) {}
+        override fun onAddStream(stream: MediaStream?) {}
+        override fun onRemoveStream(stream: MediaStream?) {}
+        override fun onDataChannel(channel: DataChannel?) {}
+        override fun onRenegotiationNeeded() {}
+        override fun onTrack(transceiver: RtpTransceiver?) {}
+    }
+}
+
+/** Adaptateur pour n'implémenter que les callbacks utiles de SdpObserver. */
+open class SdpObserverAdapter : SdpObserver {
+    override fun onCreateSuccess(desc: SessionDescription) {}
+    override fun onSetSuccess() {}
+    override fun onCreateFailure(error: String?) {}
+    override fun onSetFailure(error: String?) {}
+}
