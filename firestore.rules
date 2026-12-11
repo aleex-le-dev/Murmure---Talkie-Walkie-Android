@@ -11,11 +11,20 @@ service cloud.firestore {
       // On ne peut créer/modifier QUE son propre document...
       allow create, update: if request.auth != null && request.auth.uid == uid;
 
-      // ...SAUF le champ "friends" : un ami peut t'ajouter à sa liste et toi à la
-      // sienne (amitié réciproque). On autorise donc une mise à jour qui ne touche
-      // qu'au champ "friends" d'un autre utilisateur.
-      allow update: if request.auth != null
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['friends']);
+      // ...SAUF le champ "friends" d'un autre, et seulement pour s'y retirer soi-même, ou
+      // s'y ajouter en acceptant une demande qu'il nous a envoyée. Personne ne peut donc
+      // s'inviter seul dans la liste d'un autre (et parler dans son téléphone).
+      allow update: if request.auth != null && request.auth.uid != uid
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['friends'])
+        && (
+          request.resource.data.friends.toSet()
+            == resource.data.friends.toSet().difference([request.auth.uid].toSet())
+          || (
+            request.resource.data.friends.toSet()
+              == resource.data.friends.toSet().union([request.auth.uid].toSet())
+            && exists(/databases/$(database)/documents/friendRequests/$(uid + '_' + request.auth.uid))
+          )
+        );
 
       allow delete: if false;
 
@@ -23,6 +32,15 @@ service cloud.firestore {
       match /history/{recordId} {
         allow read, create, delete: if request.auth != null && request.auth.uid == uid;
       }
+    }
+
+    // Demandes d'ami : {from}_{to}, visibles par les deux personnes concernées.
+    match /friendRequests/{id} {
+      allow read, delete: if request.auth != null
+        && (resource.data.from == request.auth.uid || resource.data.to == request.auth.uid);
+      allow create, update: if request.auth != null
+        && request.resource.data.from == request.auth.uid
+        && id == request.auth.uid + '_' + request.resource.data.to;
     }
 
     // Sessions d'appel (signalisation WebRTC)

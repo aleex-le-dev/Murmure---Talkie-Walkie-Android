@@ -1,8 +1,15 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.google.services)
+}
+
+// Identifiants du serveur relais, lus dans local.properties (jamais envoyé sur GitHub).
+val localProps = Properties().apply {
+    rootProject.file("local.properties").takeIf { it.exists() }?.inputStream()?.use { load(it) }
 }
 
 android {
@@ -13,14 +20,23 @@ android {
         applicationId = "com.alex.murmure"
         minSdk = 26          // Android 8.0 — couvre ~98% des appareils
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 8
+        versionName = "0.8.0"
+    }
+
+    defaultConfig {
+        listOf("TURN_HOST" to "turn.host", "TURN_USER" to "turn.user", "TURN_PASSWORD" to "turn.password")
+            .forEach { (field, key) ->
+                buildConfigField("String", field, "\"${localProps.getProperty(key, "").trim()}\"")
+            }
     }
 
     buildTypes {
         release {
-            isMinifyEnabled = true
-            isShrinkResources = true
+            // Même clé que les installations existantes : sans ça, Android refuse la mise à jour.
+            // Sauvegarde ~/.android/debug.keystore : la perdre bloque toutes les mises à jour.
+            signingConfig = signingConfigs.getByName("debug")
+            isMinifyEnabled = false
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
@@ -34,8 +50,17 @@ android {
     kotlinOptions {
         jvmTarget = "11"
     }
+    applicationVariants.all {
+        val variantName = name
+        outputs.all {
+            (this as com.android.build.gradle.internal.api.BaseVariantOutputImpl).outputFileName =
+                if (variantName == "release") "Murmure-$versionName.apk"
+                else "Murmure-$versionName-$variantName.apk"
+        }
+    }
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 }
 
@@ -60,6 +85,8 @@ dependencies {
     implementation(libs.firebase.auth)
     implementation(libs.firebase.firestore)
     implementation(libs.firebase.messaging)
+    // Mises à jour à distance (distribution hors Play Store : à retirer pour une version Play)
+    implementation(libs.firebase.appdistribution)
 
     // Connexion Google (Credential Manager)
     implementation(libs.androidx.credentials)

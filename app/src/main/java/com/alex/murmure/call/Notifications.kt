@@ -13,6 +13,7 @@ import com.alex.murmure.R
 object Notifications {
     const val CHANNEL_ONGOING = "murmure_ongoing"
     const val CHANNEL_INCOMING = "murmure_incoming"
+    const val CHANNEL_IDLE = "murmure_idle"
     const val NOTIF_ONGOING = 1001
     const val NOTIF_INCOMING = 1002
 
@@ -22,6 +23,14 @@ object Notifications {
             NotificationChannel(CHANNEL_ONGOING, "Service Murmure",
                 NotificationManager.IMPORTANCE_LOW).apply {
                 description = "Indique que Murmure est actif ou en appel."
+            }
+        )
+        // À part et au plus discret : on peut la masquer sans perdre les notifications d'appel.
+        mgr.createNotificationChannel(
+            NotificationChannel(CHANNEL_IDLE, "En attente (masquable)",
+                NotificationManager.IMPORTANCE_MIN).apply {
+                description = "Imposée par Android pour rester joignable."
+                setShowBadge(false)
             }
         )
         mgr.createNotificationChannel(
@@ -42,8 +51,8 @@ object Notifications {
         )
     }
 
-    fun ongoing(context: Context, text: String): Notification =
-        NotificationCompat.Builder(context, CHANNEL_ONGOING)
+    fun ongoing(context: Context, text: String, inCall: Boolean): Notification =
+        NotificationCompat.Builder(context, if (inCall) CHANNEL_ONGOING else CHANNEL_IDLE)
             .setSmallIcon(R.drawable.ic_launcher_foreground)
             .setContentTitle("Murmure")
             .setContentText(text)

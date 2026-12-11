@@ -3,6 +3,7 @@ package com.alex.murmure.data
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.ListenerRegistration
 import kotlinx.coroutines.tasks.await
 
 /**
@@ -51,13 +52,49 @@ class UserRepository(
         return q.documents.firstOrNull()?.toObject(UserProfile::class.java)
     }
 
-    /** Ajoute un ami des deux côtés (amitié réciproque). */
-    suspend fun addFriend(friendUid: String) {
+    private val requests get() = db.collection("friendRequests")
+
+    /** Demandes d'ami reçues, en temps réel. */
+    fun listenRequests(onChange: (List<FriendRequest>) -> Unit): ListenerRegistration? {
+        val me = auth.currentUser?.uid ?: return null
+        return requests.whereEqualTo("to", me).addSnapshotListener { snap, _ ->
+            onChange(snap?.toObjects(FriendRequest::class.java).orEmpty())
+        }
+    }
+
+    /** Envoie une demande : l'ami n'est ajouté qu'une fois qu'elle est acceptée. */
+    suspend fun sendFriendRequest(to: UserProfile) {
+        val me = currentProfile() ?: error("Non connecté")
+        if (me.uid == to.uid) error("Impossible de s'ajouter soi-même")
+        if (to.uid in me.friends) error("@${to.pseudo} est déjà dans tes proches")
+        requests.document("${me.uid}_${to.uid}").set(
+            mapOf(
+                "from" to me.uid, "fromPseudo" to me.pseudo, "to" to to.uid,
+                "createdAt" to FieldValue.serverTimestamp()
+            )
+        ).await()
+    }
+
+    /** Accepte : chacun ajoute l'autre, et la demande disparaît. */
+    suspend fun acceptRequest(req: FriendRequest) {
         val me = auth.currentUser?.uid ?: error("Non connecté")
-        if (me == friendUid) error("Impossible de s'ajouter soi-même")
         db.runBatch { batch ->
-            batch.update(users.document(me), "friends", FieldValue.arrayUnion(friendUid))
-            batch.update(users.document(friendUid), "friends", FieldValue.arrayUnion(me))
+            batch.update(users.document(me), "friends", FieldValue.arrayUnion(req.from))
+            batch.update(users.document(req.from), "friends", FieldValue.arrayUnion(me))
+            batch.delete(requests.document("${req.from}_$me"))
+        }.await()
+    }
+
+    suspend fun declineRequest(req: FriendRequest) {
+        requests.document("${req.from}_${req.to}").delete().await()
+    }
+
+    /** Retire un ami des deux côtés. */
+    suspend fun removeFriend(friendUid: String) {
+        val me = auth.currentUser?.uid ?: error("Non connecté")
+        db.runBatch { batch ->
+            batch.update(users.document(me), "friends", FieldValue.arrayRemove(friendUid))
+            batch.update(users.document(friendUid), "friends", FieldValue.arrayRemove(me))
         }.await()
     }
 

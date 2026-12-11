@@ -35,6 +35,7 @@ import com.alex.murmure.ui.screens.FriendsScreen
 import com.alex.murmure.ui.screens.HistoryScreen
 import com.alex.murmure.ui.screens.PseudoScreen
 import com.alex.murmure.ui.screens.SignInScreen
+import com.google.firebase.appdistribution.FirebaseAppDistribution
 import com.google.firebase.messaging.FirebaseMessaging
 import kotlinx.coroutines.tasks.await
 import com.alex.murmure.ui.theme.MurmureTheme
@@ -50,6 +51,20 @@ class MainActivity : ComponentActivity() {
             MurmureTheme {
                 Surface(Modifier.fillMaxSize()) { AppRoot() }
             }
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // Propose la dernière version publiée (jamais pendant un appel).
+        if (CallManager.state.value.phase != CallPhase.IDLE) return
+        val distribution = FirebaseAppDistribution.getInstance()
+        // La connexion « testeur » n'est proposée qu'une fois : sans ce garde-fou, Firebase
+        // la redemande à chaque retour dans l'app tant qu'elle n'est pas faite.
+        val prefs = getSharedPreferences("updates", MODE_PRIVATE)
+        if (distribution.isTesterSignedIn || !prefs.getBoolean("signInAsked", false)) {
+            prefs.edit().putBoolean("signInAsked", true).apply()
+            distribution.updateIfNewReleaseAvailable()
         }
     }
 }

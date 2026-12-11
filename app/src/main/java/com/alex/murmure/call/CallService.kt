@@ -1,12 +1,14 @@
 package com.alex.murmure.call
 
-import android.app.Service
+import android.Manifest
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.os.Build
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.ServiceCompat
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.LifecycleService
 import kotlinx.coroutines.flow.collectLatest
@@ -37,6 +39,12 @@ class CallService : LifecycleService() {
         }
     }
 
+    /**
+     * Android interdit de prendre le micro depuis l'arrière-plan. On ne le déclare donc
+     * que lorsque l'utilisateur agit à l'écran : il appelle, ou il appuie sur « Parler ».
+     */
+    private var micInUse = false
+
     override fun onCreate() {
         super.onCreate()
         Notifications.ensureChannels(this)
@@ -53,7 +61,8 @@ class CallService : LifecycleService() {
                 stopSelf()
             }
             else -> {
-                goForeground("Tu es joignable", microphone = false)
+                // Reflète l'état courant : un push peut arriver pendant un appel.
+                render(CallManager.state.value)
                 CallManager.startListening()
             }
         }
@@ -62,34 +71,57 @@ class CallService : LifecycleService() {
 
     private fun observeCall() {
         lifecycleScope.launch {
-            CallManager.state.collectLatest { s ->
-                when (s.phase) {
-                    CallPhase.INCOMING ->
-                        notify(Notifications.NOTIF_INCOMING, Notifications.incoming(this@CallService, s.peerPseudo))
-                    CallPhase.CONNECTING, CallPhase.CONNECTED ->
-                        goForeground("En appel avec @${s.peerPseudo}", microphone = true)
-                    CallPhase.DIALING ->
-                        goForeground("Appel de @${s.peerPseudo}…", microphone = true)
-                    CallPhase.IDLE, CallPhase.ENDED -> {
-                        NotificationManagerCompat.from(this@CallService)
-                            .cancel(Notifications.NOTIF_INCOMING)
-                        goForeground("Tu es joignable", microphone = false)
-                    }
-                }
-            }
+            CallManager.state.collectLatest { render(it) }
         }
     }
 
-    private fun goForeground(text: String, microphone: Boolean) {
-        val notif = Notifications.ongoing(this, text)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val type = if (microphone)
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE or
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
-            else ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+    private fun render(s: CallUiState) {
+        val inCall = s.phase == CallPhase.DIALING || s.phase == CallPhase.CONNECTING ||
+            s.phase == CallPhase.CONNECTED
+        micInUse = inCall && (micInUse || s.amCaller || s.isTalking)
+
+        if (s.phase != CallPhase.INCOMING) {
+            NotificationManagerCompat.from(this).cancel(Notifications.NOTIF_INCOMING)
+        }
+        when (s.phase) {
+            CallPhase.INCOMING -> {
+                goForeground("Tu es joignable", inCall = false)
+                notify(Notifications.NOTIF_INCOMING, Notifications.incoming(this, s.peerPseudo))
+            }
+            CallPhase.DIALING -> goForeground("Appel de @${s.peerPseudo}…", inCall = true)
+            CallPhase.CONNECTING, CallPhase.CONNECTED -> goForeground(
+                if (micInUse) "En appel avec @${s.peerPseudo}"
+                else "@${s.peerPseudo} te parle · touche pour répondre",
+                inCall = true
+            )
+            CallPhase.IDLE, CallPhase.ENDED -> goForeground("Tu es joignable", inCall = false)
+        }
+    }
+
+    private fun goForeground(text: String, inCall: Boolean) {
+        var type = 0
+        if (inCall) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                type = ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+            }
+            val micGranted = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) ==
+                PackageManager.PERMISSION_GRANTED
+            if (micInUse && micGranted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+            }
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            // Attente sans limite de durée (« dataSync » est coupé par Android après 6 h).
+            type = ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+        }
+        val notif = Notifications.ongoing(this, text, inCall)
+        try {
             ServiceCompat.startForeground(this, Notifications.NOTIF_ONGOING, notif, type)
-        } else {
-            ServiceCompat.startForeground(this, Notifications.NOTIF_ONGOING, notif, 0)
+        } catch (e: SecurityException) {
+            // Micro refusé hors de l'écran : on garde l'appel, sans déclarer le micro.
+            ServiceCompat.startForeground(
+                this, Notifications.NOTIF_ONGOING, notif,
+                type and ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE.inv()
+            )
         }
     }
 

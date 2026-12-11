@@ -1,6 +1,7 @@
 package com.alex.murmure.call
 
 import android.content.Context
+import com.alex.murmure.BuildConfig
 import org.webrtc.*
 
 /**
@@ -13,20 +14,29 @@ class WebRtcManager(
     context: Context,
     private val onLocalIceCandidate: (IceCandidate) -> Unit,
     private val onConnected: () -> Unit,
-    private val onClosed: () -> Unit,
+    private val onFailed: () -> Unit,
 ) {
     private val eglBase: EglBase = EglBase.create()
     private val factory: PeerConnectionFactory
     private var peerConnection: PeerConnection? = null
     private var localAudioTrack: AudioTrack? = null
+    private var audioSource: AudioSource? = null
 
-    private val iceServers = listOf(
-        PeerConnection.IceServer.builder("stun:stun.l.google.com:19302").createIceServer(),
-        PeerConnection.IceServer.builder("stun:stun1.l.google.com:19302").createIceServer(),
-        // TURN (recommandé pour traverser tous les réseaux) — à renseigner si besoin :
-        // PeerConnection.IceServer.builder("turn:TON_SERVEUR:3478")
-        //     .setUsername("user").setPassword("pass").createIceServer(),
-    )
+    private val iceServers = buildList {
+        add(PeerConnection.IceServer.builder("stun:stun.l.google.com:19302").createIceServer())
+        add(PeerConnection.IceServer.builder("stun:stun1.l.google.com:19302").createIceServer())
+        // Relais TURN : indispensable en 4G/5G, où une liaison directe est souvent impossible.
+        if (BuildConfig.TURN_HOST.isNotEmpty()) {
+            val host = BuildConfig.TURN_HOST
+            add(
+                PeerConnection.IceServer
+                    .builder(listOf("turn:$host?transport=udp", "turn:$host?transport=tcp"))
+                    .setUsername(BuildConfig.TURN_USER)
+                    .setPassword(BuildConfig.TURN_PASSWORD)
+                    .createIceServer()
+            )
+        }
+    }
 
     init {
         PeerConnectionFactory.initialize(
@@ -56,7 +66,7 @@ class WebRtcManager(
             mandatory.add(MediaConstraints.KeyValuePair("googNoiseSuppression", "true"))
             mandatory.add(MediaConstraints.KeyValuePair("googAutoGainControl", "true"))
         }
-        val audioSource = factory.createAudioSource(audioConstraints)
+        audioSource = factory.createAudioSource(audioConstraints)
         localAudioTrack = factory.createAudioTrack("mic0", audioSource).apply {
             setEnabled(false) // muet tant qu'on n'appuie pas sur « Parler »
         }
@@ -105,12 +115,13 @@ class WebRtcManager(
     }
 
     fun close() {
-        try {
-            localAudioTrack?.dispose()
-            peerConnection?.close()
-            peerConnection = null
-        } catch (_: Exception) {}
-        onClosed()
+        val pc = peerConnection ?: return
+        peerConnection = null
+        runCatching { localAudioTrack?.dispose() }
+        runCatching { pc.dispose() }
+        runCatching { audioSource?.dispose() }
+        runCatching { factory.dispose() }
+        runCatching { eglBase.release() }
     }
 
     private val pcObserver = object : PeerConnection.Observer {
@@ -118,9 +129,8 @@ class WebRtcManager(
         override fun onConnectionChange(newState: PeerConnection.PeerConnectionState) {
             when (newState) {
                 PeerConnection.PeerConnectionState.CONNECTED -> onConnected()
-                PeerConnection.PeerConnectionState.DISCONNECTED,
-                PeerConnection.PeerConnectionState.FAILED,
-                PeerConnection.PeerConnectionState.CLOSED -> onClosed()
+                // DISCONNECTED peut être passager (changement de réseau) : on attend FAILED.
+                PeerConnection.PeerConnectionState.FAILED -> onFailed()
                 else -> {}
             }
         }

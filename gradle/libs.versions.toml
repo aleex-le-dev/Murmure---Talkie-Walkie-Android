@@ -9,6 +9,8 @@ navigationCompose = "2.8.5"
 # Firebase
 firebaseBom = "33.7.0"
 googleServices = "4.4.2"
+# Mises à jour à distance (Firebase App Distribution)
+appDistribution = "16.0.0-beta14"
 # Connexion Google (Credential Manager — méthode moderne)
 credentials = "1.3.0"
 googleid = "1.1.1"
@@ -39,6 +41,8 @@ firebase-bom = { group = "com.google.firebase", name = "firebase-bom", version.r
 firebase-auth = { group = "com.google.firebase", name = "firebase-auth" }
 firebase-firestore = { group = "com.google.firebase", name = "firebase-firestore" }
 firebase-messaging = { group = "com.google.firebase", name = "firebase-messaging" }
+
+firebase-appdistribution = { group = "com.google.firebase", name = "firebase-appdistribution", version.ref = "appDistribution" }
 
 androidx-credentials = { group = "androidx.credentials", name = "credentials", version.ref = "credentials" }
 androidx-credentials-play-services = { group = "androidx.credentials", name = "credentials-play-services-auth", version.ref = "credentials" }

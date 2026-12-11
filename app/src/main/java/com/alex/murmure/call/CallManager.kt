@@ -59,16 +59,24 @@ object CallManager {
         incomingListener = signaling.listenIncoming(me()) { callId, data ->
             // Ignore si déjà occupé.
             if (_state.value.phase != CallPhase.IDLE) return@listenIncoming
+            // Ignore les vieux appels jamais terminés (appelant planté, réseau coupé…).
+            val createdAt = (data["createdAt"] as? com.google.firebase.Timestamp)?.toDate()?.time
+            if (createdAt != null && System.currentTimeMillis() - createdAt > 60_000) return@listenIncoming
             @Suppress("UNCHECKED_CAST")
             val offer = (data["offer"] as? Map<String, Any?>)?.get("sdp") as? String ?: return@listenIncoming
-            pendingOffer = offer
-            _state.value = CallUiState(
-                phase = CallPhase.INCOMING,
-                peerUid = data["caller"] as? String ?: "",
-                peerPseudo = data["callerPseudo"] as? String ?: "?",
-                callId = callId,
-                amCaller = false
-            )
+            val callerUid = data["caller"] as? String ?: ""
+            val callerPseudo = data["callerPseudo"] as? String ?: "?"
+            // Talkie-walkie : on DÉCROCHE AUTOMATIQUEMENT pour que la voix de l'ami
+            // sorte tout de suite, sans action de l'utilisateur, même app en arrière-plan.
+            scope.launch {
+                // Le décrochage est automatique : on n'accepte que les personnes de ma liste.
+                val friends = runCatching { userRepo.currentProfile()?.friends }.getOrNull()
+                if (friends?.contains(callerUid) == true) {
+                    acceptIncoming(callId, callerUid, callerPseudo, offer)
+                } else if (friends != null) {
+                    runCatching { signaling.setStatus(callId, "ended") }
+                }
+            }
         }
     }
 
@@ -108,26 +116,48 @@ object CallManager {
         )
         setupAudio()
         webrtc = buildWebRtc(callId, fromCaller = true).also { it.start() }
+        watchConnection(callId)
 
         webrtc?.createOffer { offerSdp ->
             scope.launch {
                 val myPseudo = runCatching { userRepo.currentProfile()?.pseudo }.getOrNull() ?: "?"
                 runCatching { signaling.createCall(callId, me(), myPseudo, friendUid, offerSdp) }
+                    .onFailure { hangUp(); return@launch }
+                // On n'écoute qu'une fois le document créé : avant, les règles Firestore
+                // refusent la lecture et l'écoute meurt (la réponse n'arrive jamais).
+                if (_state.value.callId == callId) listenAnswer(callId)
             }
         }
-        // Écoute la réponse de l'ami + ses candidats ICE
+    }
+
+    /** Raccroche si la liaison n'est pas établie à temps (ami injoignable, réseau bloqué). */
+    private fun watchConnection(callId: String) {
+        scope.launch {
+            kotlinx.coroutines.delay(45_000)
+            val s = _state.value
+            if (s.callId == callId && s.phase in setOf(CallPhase.DIALING, CallPhase.CONNECTING)) hangUp()
+        }
+    }
+
+    /** Appelant : attend la réponse de l'ami, puis ses candidats ICE. */
+    private fun listenAnswer(callId: String) {
         callListener = signaling.listenCall(callId) { data ->
             @Suppress("UNCHECKED_CAST")
             val answer = data["answer"] as? Map<String, Any?>
             val sdp = answer?.get("sdp") as? String
             if (sdp != null && _state.value.phase == CallPhase.DIALING) {
                 _state.value = _state.value.copy(phase = CallPhase.CONNECTING)
-                webrtc?.setRemoteAnswer(sdp)
+                webrtc?.setRemoteAnswer(sdp) {
+                    // Un candidat ajouté avant la réponse serait perdu par WebRTC.
+                    scope.launch {
+                        if (_state.value.callId == callId) {
+                            candidateListener =
+                                signaling.listenCandidates(callId, fromCaller = false) { addRemote(it) }
+                        }
+                    }
+                }
             }
             if (data["status"] == "ended") hangUp()
-        }
-        candidateListener = signaling.listenCandidates(callId, fromCaller = false) { c ->
-            addRemote(c)
         }
     }
 
@@ -146,10 +176,15 @@ object CallManager {
             webrtc?.createAnswer { answerSdp ->
                 scope.launch { runCatching { signaling.setAnswer(callId, answerSdp) } }
             }
+            // Candidats écoutés seulement une fois l'offre appliquée, sinon WebRTC les perd.
+            scope.launch {
+                if (_state.value.callId == callId && candidateListener == null) {
+                    candidateListener =
+                        signaling.listenCandidates(callId, fromCaller = true) { addRemote(it) }
+                }
+            }
         }
-        candidateListener = signaling.listenCandidates(callId, fromCaller = true) { c ->
-            addRemote(c)
-        }
+        watchConnection(callId)
         callListener = signaling.listenCall(callId) { data ->
             if (data["status"] == "ended") hangUp()
         }
@@ -202,10 +237,13 @@ object CallManager {
             }
         },
         onConnected = {
-            if (!everConnected) { everConnected = true; connectedAtMs = System.currentTimeMillis() }
-            _state.value = _state.value.copy(phase = CallPhase.CONNECTED)
+            scope.launch {
+                if (_state.value.callId != callId) return@launch
+                if (!everConnected) { everConnected = true; connectedAtMs = System.currentTimeMillis() }
+                _state.value = _state.value.copy(phase = CallPhase.CONNECTED)
+            }
         },
-        onClosed = { /* géré par hangUp */ }
+        onFailed = { scope.launch { if (_state.value.callId == callId) hangUp() } }
     )
 
     private fun addRemote(c: Map<String, Any?>) {
@@ -218,7 +256,14 @@ object CallManager {
     private fun setupAudio() {
         val am = appContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
         am.mode = AudioManager.MODE_IN_COMMUNICATION
-        am.isSpeakerphoneOn = true
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+            am.availableCommunicationDevices
+                .firstOrNull { it.type == android.media.AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
+                ?.let { am.setCommunicationDevice(it) }
+        } else {
+            @Suppress("DEPRECATION")
+            am.isSpeakerphoneOn = true
+        }
     }
 
     private fun cleanup() {
@@ -227,6 +272,9 @@ object CallManager {
         webrtc?.close(); webrtc = null
         runCatching {
             val am = appContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+                am.clearCommunicationDevice()
+            }
             am.mode = AudioManager.MODE_NORMAL
         }
     }

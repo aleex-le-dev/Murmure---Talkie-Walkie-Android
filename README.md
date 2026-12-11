@@ -125,6 +125,32 @@ Tester l'ajout d'amis et la voix nécessite **deux comptes / deux appareils**.
 
 ---
 
+## ⬆️ Mises à jour à distance
+
+Les versions sont distribuées par **Firebase App Distribution** (gratuit) : l'APK reste
+privé, seules les personnes invitées peuvent l'installer.
+
+**Une seule fois :**
+
+1. Console Firebase → **App Distribution** → *Commencer*, puis créer un groupe `amis`
+   avec les adresses e-mail des personnes à inviter.
+2. Google Cloud Console (même projet) → activer **Firebase App Testers API**.
+3. Sur le PC : `npx firebase-tools login`.
+
+**À chaque nouvelle version :**
+
+```powershell
+.\publier.ps1 0.3.0 "Ce qui change"
+```
+
+Chaque personne invitée reçoit un e-mail, et l'app propose la mise à jour à l'ouverture.
+Android demande toujours une confirmation avant d'installer.
+
+> Les APK sont signés avec `~/.android/debug.keystore`. Sauvegardez ce fichier :
+> sans lui, les téléphones refuseront les mises à jour suivantes.
+
+---
+
 ## 🔊 La voix en direct
 
 Le bouton **« Parler »** active la piste micro WebRTC le temps de l'appui, puis la

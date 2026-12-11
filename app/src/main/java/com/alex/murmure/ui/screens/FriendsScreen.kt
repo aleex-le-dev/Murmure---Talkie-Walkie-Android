@@ -1,5 +1,8 @@
 package com.alex.murmure.ui.screens
 
+import android.util.Log
+import android.widget.Toast
+import androidx.activity.ComponentActivity
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -10,6 +13,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Logout
 import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.PersonRemove
+import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -17,10 +22,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil.compose.AsyncImage
+import com.google.firebase.appdistribution.FirebaseAppDistribution
+import com.alex.murmure.data.FriendRequest
 import com.alex.murmure.data.UserProfile
 import com.alex.murmure.ui.theme.*
 
@@ -34,9 +44,48 @@ fun FriendsScreen(
 ) {
     val friends by vm.friends.collectAsState()
     val loading by vm.loading.collectAsState()
+    val requests by vm.requests.collectAsState()
     val message by vm.message.collectAsState()
     val snackbar = remember { SnackbarHostState() }
     var showAdd by remember { mutableStateOf(false) }
+    var toRemove by remember { mutableStateOf<UserProfile?>(null) }
+
+    val context = LocalContext.current
+
+    // L'icône n'apparaît que s'il y a une version à installer, ou si la connexion testeur
+    // reste à faire (sans elle, impossible de savoir si l'app est à jour).
+    var showUpdate by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        (context as ComponentActivity).lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            val distribution = FirebaseAppDistribution.getInstance()
+            Log.i("MurmureUpdate", "testeur connecté : ${distribution.isTesterSignedIn}")
+            if (!distribution.isTesterSignedIn) showUpdate = true
+            else distribution.checkForNewRelease()
+                .addOnSuccessListener {
+                    Log.i("MurmureUpdate", "nouvelle version : ${it?.displayVersion}")
+                    showUpdate = it != null
+                }
+                .addOnFailureListener { Log.w("MurmureUpdate", "vérification impossible", it) }
+        }
+    }
+
+    // Vérification à la demande : propose la connexion testeur si besoin et dit pourquoi ça échoue.
+    fun checkUpdate() {
+        fun toast(text: String) {
+            Log.i("MurmureUpdate", text)
+            Toast.makeText(context, text, Toast.LENGTH_LONG).show()
+        }
+        val distribution = FirebaseAppDistribution.getInstance()
+        distribution.signInTester()
+            .onSuccessTask { distribution.checkForNewRelease() }
+            .addOnSuccessListener { release ->
+                showUpdate = release != null
+                if (release == null) toast("Murmure est à jour.")
+                else distribution.updateIfNewReleaseAvailable()
+                    .addOnFailureListener { toast("Mise à jour impossible : ${it.message}") }
+            }
+            .addOnFailureListener { toast("Mise à jour impossible : ${it.message}") }
+    }
 
     LaunchedEffect(message) {
         message?.let { snackbar.showSnackbar(it); vm.clearMessage() }
@@ -48,6 +97,11 @@ fun FriendsScreen(
             TopAppBar(
                 title = { Text("Mes proches", fontWeight = FontWeight.Bold) },
                 actions = {
+                    if (showUpdate) {
+                        IconButton(onClick = ::checkUpdate) {
+                            Icon(Icons.Default.SystemUpdate, "Mise à jour", tint = Violet)
+                        }
+                    }
                     IconButton(onClick = onOpenHistory) {
                         Icon(Icons.Default.History, "Historique", tint = TextLow)
                     }
@@ -71,14 +125,19 @@ fun FriendsScreen(
     ) { pad ->
         Box(Modifier.padding(pad).fillMaxSize()) {
             when {
-                loading && friends.isEmpty() ->
+                loading && friends.isEmpty() && requests.isEmpty() ->
                     CircularProgressIndicator(Modifier.align(Alignment.Center), color = Violet)
-                friends.isEmpty() -> EmptyFriends(Modifier.align(Alignment.Center))
+                friends.isEmpty() && requests.isEmpty() -> EmptyFriends(Modifier.align(Alignment.Center))
                 else -> LazyColumn(
                     contentPadding = PaddingValues(16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    items(friends, key = { it.uid }) { FriendRow(it, onStartCall) }
+                    items(requests, key = { "demande-" + it.from }) { req ->
+                        RequestRow(req, onAccept = { vm.accept(req) }, onDecline = { vm.decline(req) })
+                    }
+                    items(friends, key = { it.uid }) { friend ->
+                        FriendRow(friend, onStartCall, onRemove = { toRemove = friend })
+                    }
                 }
             }
         }
@@ -90,10 +149,31 @@ fun FriendsScreen(
             onAdd = { vm.addFriend(it); showAdd = false }
         )
     }
+
+    toRemove?.let { friend ->
+        AlertDialog(
+            containerColor = NightSurface,
+            onDismissRequest = { toRemove = null },
+            title = { Text("Supprimer @${friend.pseudo} ?", color = Color.White) },
+            text = { Text("Vous ne serez plus dans la liste l'un de l'autre.", color = TextLow) },
+            confirmButton = {
+                TextButton(onClick = { vm.removeFriend(friend); toRemove = null }) {
+                    Text("Supprimer", color = Rose)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { toRemove = null }) { Text("Annuler", color = TextLow) }
+            }
+        )
+    }
 }
 
 @Composable
-private fun FriendRow(friend: UserProfile, onStartCall: (UserProfile) -> Unit) {
+private fun FriendRow(
+    friend: UserProfile,
+    onStartCall: (UserProfile) -> Unit,
+    onRemove: () -> Unit,
+) {
     Surface(
         shape = RoundedCornerShape(20.dp),
         color = NightCard,
@@ -137,12 +217,31 @@ private fun FriendRow(friend: UserProfile, onStartCall: (UserProfile) -> Unit) {
                     color = if (online) Online else TextLow,
                     style = MaterialTheme.typography.bodyMedium)
             }
+            IconButton(onClick = onRemove) {
+                Icon(Icons.Default.PersonRemove, "Supprimer", tint = TextLow)
+            }
             // Bouton « Parler » — lance l'appel talkie-walkie.
             FilledIconButton(
                 onClick = { onStartCall(friend) },
                 colors = IconButtonDefaults.filledIconButtonColors(containerColor = Online)
             ) {
                 Icon(Icons.Default.Mic, "Parler", tint = Color.White)
+            }
+        }
+    }
+}
+
+@Composable
+private fun RequestRow(req: FriendRequest, onAccept: () -> Unit, onDecline: () -> Unit) {
+    Surface(shape = RoundedCornerShape(20.dp), color = NightCard, modifier = Modifier.fillMaxWidth()) {
+        Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("@${req.fromPseudo}", color = Color.White, style = MaterialTheme.typography.titleLarge)
+                Text("veut t'ajouter", color = TextLow, style = MaterialTheme.typography.bodyMedium)
+            }
+            TextButton(onClick = onDecline) { Text("Refuser", color = TextLow) }
+            Button(onClick = onAccept, colors = ButtonDefaults.buttonColors(containerColor = Violet)) {
+                Text("Accepter")
             }
         }
     }
