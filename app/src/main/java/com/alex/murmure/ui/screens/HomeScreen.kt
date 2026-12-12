@@ -7,6 +7,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Voicemail
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -20,6 +21,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import kotlinx.coroutines.launch
 import com.alex.murmure.data.AppUpdate
 import com.alex.murmure.data.Nearby
 import com.alex.murmure.data.UserProfile
@@ -27,6 +29,7 @@ import com.alex.murmure.ui.components.Avatar
 
 enum class HomeTab(val label: String, val icon: ImageVector) {
     FRIENDS("Ma bande", Icons.Default.Group),
+    MESSAGES("Messages", Icons.Default.Voicemail),
     CALLS("Échanges", Icons.Default.History)
 }
 
@@ -34,8 +37,11 @@ enum class HomeTab(val label: String, val icon: ImageVector) {
 fun HomeScreen(
     onSignOut: () -> Unit,
     onStartCall: (UserProfile) -> Unit,
+    openMessages: Boolean = false,
+    onMessagesOpened: () -> Unit = {},
     friendsVm: FriendsViewModel = viewModel(),
     historyVm: HistoryViewModel = viewModel(),
+    messagesVm: MessagesViewModel = viewModel(),
 ) {
     val friends by friendsVm.friends.collectAsState()
     val requests by friendsVm.requests.collectAsState()
@@ -43,12 +49,14 @@ fun HomeScreen(
     val me by friendsVm.me.collectAsState()
     val message by friendsVm.message.collectAsState()
     val calls by historyVm.items.collectAsState()
+    val messages by messagesVm.state.collectAsState()
     val callsLoading by historyVm.loading.collectAsState()
 
     val snackbar = remember { SnackbarHostState() }
     var tab by rememberSaveable { mutableStateOf(HomeTab.FRIENDS) }
     var showSearch by rememberSaveable { mutableStateOf(false) }
     var showAccount by remember { mutableStateOf(false) }
+    var showRename by rememberSaveable { mutableStateOf(false) }
     var selected by remember { mutableStateOf<UserProfile?>(null) }
     var toRemove by remember { mutableStateOf<UserProfile?>(null) }
 
@@ -63,8 +71,21 @@ fun HomeScreen(
         }
     }
 
+    LaunchedEffect(Unit) {
+        (context as ComponentActivity).lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            launch { messagesVm.watch() }
+            friendsVm.watch()
+        }
+    }
+
     LaunchedEffect(message) {
         message?.let { snackbar.showSnackbar(it); friendsVm.clearMessage() }
+    }
+    LaunchedEffect(messages.error) {
+        messages.error?.let { snackbar.showSnackbar(it); messagesVm.clearError() }
+    }
+    LaunchedEffect(openMessages) {
+        if (openMessages) { showSearch = false; tab = HomeTab.MESSAGES; onMessagesOpened() }
     }
     LaunchedEffect(tab) { if (tab == HomeTab.CALLS) historyVm.load() }
     BackHandler(tab != HomeTab.FRIENDS) { tab = HomeTab.FRIENDS }
@@ -82,6 +103,7 @@ fun HomeScreen(
 
     HomeScaffold(
         tab = tab, onTab = { tab = it }, me = me, requestCount = requests.size,
+        unreadCount = messages.unread,
         onAccount = { showAccount = true }, onSearch = { showSearch = true }, snackbar = snackbar
     ) { modifier ->
         when (tab) {
@@ -91,13 +113,45 @@ fun HomeScreen(
                 onCall = onStartCall, onOpen = { selected = it },
                 onAccept = friendsVm::accept, onDecline = friendsVm::decline, modifier = modifier
             )
+            HomeTab.MESSAGES -> {
+                LaunchedEffect(messages.items) { messagesVm.onShown(messages.items) }
+                DisposableEffect(Unit) { onDispose { messagesVm.stop() } }
+                MessagesContent(
+                    messages, onToggle = messagesVm::toggle, onDelete = messagesVm::delete,
+                    onTranscribe = { messagesVm.transcribe(it, install = true) },
+                    onReply = { message ->
+                        messagesVm.stop()
+                        messagesVm.markRead(message)
+                        friends.firstOrNull { it.uid == message.from }?.let(onStartCall)
+                            ?: friendsVm.notify("@${message.fromPseudo} ne fait plus partie de ta bande")
+                    },
+                    modifier = modifier
+                )
+            }
             HomeTab.CALLS -> HistoryContent(calls, callsLoading, modifier)
         }
     }
 
     if (showAccount) AccountSheet(
         me, onDismiss = { showAccount = false },
+        onRename = { showAccount = false; showRename = true },
         onSignOut = { showAccount = false; onSignOut() }
+    )
+    val myPseudo = me?.pseudo
+    if (showRename && myPseudo != null) RenameDialog(
+        // Le pseudo affiché change dès l'enregistrement : le formulaire garde celui d'ouverture.
+        current = remember { myPseudo }, onDismiss = { showRename = false },
+        onRename = { pseudo, onDone ->
+            friendsVm.rename(pseudo) { error ->
+                onDone(error)
+                if (error == null) {
+                    showRename = false
+                    // Le Wi-Fi annonce encore l'ancien nom.
+                    Nearby.stopAnnouncing(context)
+                    Nearby.announce(context)
+                }
+            }
+        }
     )
     selected?.let { friend ->
         FriendSheet(
@@ -130,6 +184,7 @@ fun HomeScaffold(
     onTab: (HomeTab) -> Unit,
     me: UserProfile?,
     requestCount: Int,
+    unreadCount: Int,
     onAccount: () -> Unit,
     onSearch: () -> Unit,
     snackbar: SnackbarHostState,
@@ -165,8 +220,12 @@ fun HomeScaffold(
                             selected = tab == item, onClick = { onTab(item) },
                             icon = {
                                 BadgedBox(badge = {
-                                    if (item == HomeTab.FRIENDS && requestCount > 0)
-                                        Badge { Text("$requestCount") }
+                                    val count = when (item) {
+                                        HomeTab.FRIENDS -> requestCount
+                                        HomeTab.MESSAGES -> unreadCount
+                                        HomeTab.CALLS -> 0
+                                    }
+                                    if (count > 0) Badge { Text("$count") }
                                 }) { Icon(item.icon, null) }
                             },
                             label = { Text(item.label, style = MaterialTheme.typography.labelMedium) }

@@ -54,10 +54,14 @@ class MainActivity : ComponentActivity() {
 
     companion object {
         const val ACTION_ANSWER = "com.alex.murmure.ANSWER"
+        const val ACTION_MESSAGES = "com.alex.murmure.MESSAGES"
     }
 
     /** Appel auquel répondre, demandé par le bouton « Répondre » de la notification. */
     private var answerCallId by mutableStateOf<String?>(null)
+
+    /** Demandé en touchant la notification d'un message. */
+    private var openMessages by mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
@@ -71,7 +75,10 @@ class MainActivity : ComponentActivity() {
         setContent {
             MurmureTheme {
                 Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-                    AppRoot(answerCallId, onAnswerHandled = { answerCallId = null })
+                    AppRoot(
+                        answerCallId, onAnswerHandled = { answerCallId = null },
+                        openMessages, onMessagesOpened = { openMessages = false }
+                    )
                 }
             }
         }
@@ -87,6 +94,10 @@ class MainActivity : ComponentActivity() {
         // Ici et pas avant : l'app doit être visible pour avoir droit au micro.
         if (intent?.action == ACTION_ANSWER) {
             answerCallId = intent.getStringExtra(CallService.EXTRA_CALL_ID)
+            setIntent(Intent())
+        }
+        if (intent?.action == ACTION_MESSAGES) {
+            openMessages = true
             setIntent(Intent())
         }
     }
@@ -105,7 +116,10 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-private fun AppRoot(answerCallId: String?, onAnswerHandled: () -> Unit) {
+private fun AppRoot(
+    answerCallId: String?, onAnswerHandled: () -> Unit,
+    openMessages: Boolean, onMessagesOpened: () -> Unit,
+) {
     val context = LocalContext.current
     val vm: AuthViewModel = viewModel()
     val state by vm.state.collectAsState()
@@ -193,6 +207,7 @@ private fun AppRoot(answerCallId: String?, onAnswerHandled: () -> Unit) {
 
                 AuthState.Ready ->
                     HomeScreen(
+                        openMessages = openMessages, onMessagesOpened = onMessagesOpened,
                         onSignOut = {
                             CallService.stop(context)
                             CallManager.goOffline()

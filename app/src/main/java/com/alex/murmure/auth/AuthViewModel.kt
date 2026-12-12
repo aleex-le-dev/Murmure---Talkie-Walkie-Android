@@ -64,19 +64,10 @@ class AuthViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             _busy.value = true
             _error.value = null
-            val clean = pseudo.trim()
-            when {
-                clean.length < 3 -> _error.value = "Le pseudo doit faire au moins 3 caractères."
-                !clean.matches(Regex("^[a-zA-Z0-9_.]+$")) ->
-                    _error.value = "Lettres, chiffres, _ et . uniquement."
-                repo.isPseudoTaken(clean) -> _error.value = "Ce pseudo est déjà pris."
-                else -> {
-                    runCatching {
-                        repo.savePseudo(clean, auth.currentUser?.photoUrl?.toString() ?: "")
-                    }.onSuccess { refresh() }
-                        .onFailure { _error.value = "Erreur : ${it.message}" }
-                }
-            }
+            runCatching {
+                repo.savePseudo(repo.validPseudo(pseudo), auth.currentUser?.photoUrl?.toString() ?: "")
+            }.onSuccess { refresh() }
+                .onFailure { _error.value = it.message }
             _busy.value = false
         }
     }

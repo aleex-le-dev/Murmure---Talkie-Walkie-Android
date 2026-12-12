@@ -55,6 +55,11 @@ class SignalingClient(
         callDoc(callId).update("status", status).await()
     }
 
+    /** Termine en précisant que l'appelé a coupé lui-même : il était là, pas de message à lui laisser. */
+    suspend fun decline(callId: String) {
+        callDoc(callId).update(mapOf("status" to "ended", "declined" to true)).await()
+    }
+
     /** Ajoute un candidat ICE dans la sous-collection correspondante. */
     suspend fun addCandidate(callId: String, fromCaller: Boolean, data: Map<String, Any?>) {
         val sub = if (fromCaller) "callerCandidates" else "calleeCandidates"

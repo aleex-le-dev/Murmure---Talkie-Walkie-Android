@@ -11,7 +11,14 @@ import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.LifecycleService
+import com.alex.murmure.data.MessageRepository
 import com.alex.murmure.data.Nearby
+import com.alex.murmure.data.UserRepository
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 
@@ -54,6 +61,7 @@ class CallService : LifecycleService() {
         when (intent?.action) {
             ACTION_STOP -> {
                 CallManager.stopListening()
+                inboxJob?.cancel()
                 Nearby.stopAnnouncing(this)
                 ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
                 stopSelf()
@@ -64,10 +72,74 @@ class CallService : LifecycleService() {
                 // Reflète l'état courant : un push peut arriver pendant un appel.
                 render(CallManager.state.value)
                 CallManager.startListening()
+                if (inboxJob?.isActive != true) inboxJob = lifecycleScope.launch {
+                    launch { announceMessages() }
+                    launch { announceAccepted() }
+                }
                 Nearby.announce(this)
             }
         }
         return START_STICKY
+    }
+
+    private var inboxJob: Job? = null
+
+    /**
+     * Prévient quand une de mes invitations est acceptée. Celles en attente sont gardées sur le
+     * téléphone : si on accepte pendant qu'il est éteint, je l'apprends au redémarrage.
+     */
+    private suspend fun announceAccepted() = coroutineScope {
+        val repo = UserRepository()
+        val prefs = getSharedPreferences("invites", MODE_PRIVATE)
+        val key = "pending_${repo.uid ?: return@coroutineScope}"
+        var pending = prefs.getStringSet(key, null).orEmpty().toSet()
+        var friends = emptySet<String>()
+        fun keep(uids: Set<String>) {
+            pending = uids
+            prefs.edit().putStringSet(key, uids).apply()
+        }
+        suspend fun announce() {
+            val accepted = pending intersect friends
+            if (accepted.isEmpty()) return
+            keep(pending - accepted)
+            repo.watchProfiles(accepted.toList()).first { it.size == accepted.size }.forEach {
+                notify(Notifications.NOTIF_ACCEPTED, Notifications.accepted(this@CallService, it.pseudo), it.uid)
+            }
+        }
+        launch {
+            repo.watchMe().catch {}.collect { friends = it?.friends.orEmpty().toSet(); announce() }
+        }
+        launch {
+            repo.watchSent().catch {}.collectLatest { requests ->
+                val sent = requests.map { it.to }.toSet()
+                keep(pending + sent)
+                announce()
+                // Disparue sans nouvel ami : refusée. Le délai laisse arriver les deux nouvelles.
+                delay(10_000)
+                keep(pending intersect sent)
+            }
+        }
+    }
+
+    /** Une notification par message pas encore écouté, retirée dès qu'il l'est ou qu'il est supprimé. */
+    private suspend fun announceMessages() {
+        val shown = mutableMapOf<String, String>()
+        val manager = NotificationManagerCompat.from(this@CallService)
+        try {
+            MessageRepository().watch().catch {}.collect { all ->
+                val unread = all.filter { !it.read }
+                (shown.keys - unread.map { it.id }.toSet()).forEach {
+                    manager.cancel(it, Notifications.NOTIF_MESSAGE)
+                    shown.remove(it)
+                }
+                unread.filter { shown[it.id] != it.text }.forEach {
+                    shown[it.id] = it.text
+                    notify(Notifications.NOTIF_MESSAGE, Notifications.message(this@CallService, it), it.id)
+                }
+            }
+        } finally {
+            shown.keys.forEach { manager.cancel(it, Notifications.NOTIF_MESSAGE) }
+        }
     }
 
     private fun observeCall() {
@@ -120,9 +192,9 @@ class CallService : LifecycleService() {
         }
     }
 
-    private fun notify(id: Int, notif: android.app.Notification) {
+    private fun notify(id: Int, notif: android.app.Notification, tag: String? = null) {
         if (NotificationManagerCompat.from(this).areNotificationsEnabled())
-            NotificationManagerCompat.from(this).notify(id, notif)
+            NotificationManagerCompat.from(this).notify(tag, id, notif)
     }
 
     override fun onDestroy() {

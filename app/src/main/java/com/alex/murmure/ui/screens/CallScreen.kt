@@ -50,8 +50,17 @@ fun CallScreen(
             Spacer(Modifier.height(8.dp))
             Text(phaseLabel(state), color = OnCallMuted, style = MaterialTheme.typography.bodyLarge)
             Box(Modifier.height(112.dp), contentAlignment = Alignment.Center) {
-                if (state.linked)
-                    VoiceMark(OnCallMuted, Modifier.size(64.dp, 48.dp), animated = true)
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    if (state.linked)
+                        VoiceMark(OnCallMuted, Modifier.size(64.dp, 48.dp), animated = true)
+                    val waiting = state.phase == CallPhase.DIALING || state.phase == CallPhase.CONNECTING ||
+                        state.phase == CallPhase.LISTENING
+                    if (state.amCaller && !state.answered && waiting) Text(
+                        "Sans réponse, ${state.peerPseudo} recevra ce que tu dis en message.",
+                        Modifier.padding(top = 10.dp), color = OnCallMuted, textAlign = TextAlign.Center,
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                }
             }
             // Hauteur réservée : rien ne saute quand les boutons changent.
             Row(
@@ -110,7 +119,7 @@ private fun phaseLabel(s: CallUiState): String = when (s.phase) {
     CallPhase.CONNECTING -> "Ouverture du canal…"
     CallPhase.LISTENING -> "On t'entend, tu peux parler"
     CallPhase.CONNECTED -> elapsed(s.connectedAtMs)
-    CallPhase.ENDED -> "Échange terminé"
+    CallPhase.ENDED -> if (s.messageLeft) "Message laissé" else "Échange terminé"
     CallPhase.IDLE -> ""
 }
 

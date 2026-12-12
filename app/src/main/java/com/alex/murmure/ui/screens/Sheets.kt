@@ -1,14 +1,18 @@
 package com.alex.murmure.ui.screens
 
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Logout
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.PersonRemove
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -34,7 +38,8 @@ private fun Sheet(onDismiss: () -> Unit, content: @Composable ColumnScope.() -> 
         containerColor = MaterialTheme.colorScheme.surface
     ) {
         Column(
-            Modifier.fillMaxWidth().padding(start = 24.dp, end = 24.dp, bottom = 24.dp),
+            Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
+                .padding(start = 24.dp, end = 24.dp, bottom = 24.dp),
             content = content
         )
     }
@@ -75,8 +80,19 @@ fun FriendSheet(
 }
 
 @Composable
-fun AccountSheet(me: UserProfile?, onDismiss: () -> Unit, onSignOut: () -> Unit) = Sheet(onDismiss) {
+fun AccountSheet(
+    me: UserProfile?, onDismiss: () -> Unit, onRename: () -> Unit, onSignOut: () -> Unit,
+) = Sheet(onDismiss) {
     if (me != null) SheetHeader(me.pseudo, me.photoUrl, "Ton nom sur les ondes. Donne-le pour qu'on t'invite.")
+    OutlinedButton(
+        onRename, Modifier.fillMaxWidth().heightIn(min = 50.dp), enabled = me != null,
+        shape = RoundedCornerShape(14.dp)
+    ) {
+        Icon(Icons.Default.Edit, null, Modifier.size(18.dp))
+        Spacer(Modifier.width(10.dp))
+        Text("Changer de pseudo", style = MaterialTheme.typography.labelLarge)
+    }
+    Spacer(Modifier.height(24.dp))
     ThemePicker()
     Spacer(Modifier.height(20.dp))
     VisibilitySwitch()
@@ -87,6 +103,38 @@ fun AccountSheet(me: UserProfile?, onDismiss: () -> Unit, onSignOut: () -> Unit)
     Text(
         "Murmure ${BuildConfig.VERSION_NAME}", Modifier.align(Alignment.CenterHorizontally),
         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
+    )
+}
+
+/** [onRename] rappelle avec un message d'erreur, ou null si le changement est fait. */
+@Composable
+fun RenameDialog(
+    current: String, onDismiss: () -> Unit, onRename: (String, (String?) -> Unit) -> Unit,
+) {
+    var pseudo by rememberSaveable { mutableStateOf(current) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    val canSubmit = !busy && pseudo.isNotBlank() && pseudo.trim() != current
+    fun submit() {
+        if (!canSubmit) return
+        busy = true
+        error = null
+        onRename(pseudo) { busy = false; error = it }
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Changer de pseudo") },
+        text = {
+            Column {
+                Text("Ta bande verra ton nouveau nom tout de suite.")
+                Spacer(Modifier.height(16.dp))
+                PseudoField(pseudo, { pseudo = it; error = null }, error, ::submit)
+            }
+        },
+        confirmButton = {
+            TextButton(::submit, enabled = canSubmit) { Text(if (busy) "Un instant…" else "Enregistrer") }
+        },
+        dismissButton = { TextButton(onDismiss) { Text("Annuler") } }
     )
 }
 

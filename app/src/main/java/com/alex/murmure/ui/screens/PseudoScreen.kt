@@ -33,26 +33,30 @@ fun PseudoScreen(busy: Boolean, error: String?, onValidate: (String) -> Unit) {
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Spacer(Modifier.height(32.dp))
-                OutlinedTextField(
-                    value = pseudo,
-                    onValueChange = { if (it.length <= 20) pseudo = it },
-                    label = { Text("Pseudo") },
-                    prefix = { Text("@") },
-                    singleLine = true,
-                    isError = error != null,
-                    supportingText = {
-                        Row {
-                            Text(error ?: "Lettres, chiffres, _ et .", Modifier.weight(1f))
-                            Text("${pseudo.length}/20")
-                        }
-                    },
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                    keyboardActions = KeyboardActions(onDone = { if (canSubmit) onValidate(pseudo) }),
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.fillMaxWidth()
-                )
+                PseudoField(pseudo, { pseudo = it }, error, onSubmit = { if (canSubmit) onValidate(pseudo) })
             }
             PrimaryButton("Continuer", { onValidate(pseudo) }, enabled = canSubmit, busy = busy)
         }
     }
 }
+
+@Composable
+fun PseudoField(value: String, onChange: (String) -> Unit, error: String?, onSubmit: () -> Unit) =
+    OutlinedTextField(
+        value = value,
+        onValueChange = { if (it.length <= 20) onChange(it) },
+        label = { Text("Pseudo") },
+        prefix = { Text("@") },
+        singleLine = true,
+        isError = error != null,
+        supportingText = {
+            Row {
+                Text(error ?: "Lettres, chiffres, _ et .", Modifier.weight(1f))
+                Text("${value.length}/20")
+            }
+        },
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+        keyboardActions = KeyboardActions(onDone = { onSubmit() }),
+        shape = RoundedCornerShape(14.dp),
+        modifier = Modifier.fillMaxWidth()
+    )

@@ -22,6 +22,13 @@
     <!-- Casque Bluetooth (optionnel) -->
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
 
+    <!-- Transcription des messages par le moteur vocal du téléphone -->
+    <queries>
+        <intent>
+            <action android:name="android.speech.RecognitionService" />
+        </intent>
+    </queries>
+
     <application
         android:name=".MurmureApp"
         android:allowBackup="true"

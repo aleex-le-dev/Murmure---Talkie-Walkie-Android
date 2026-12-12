@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.UUID
 
 /**
@@ -30,6 +31,7 @@ data class CallUiState(
     val linked: Boolean = false,    // liaison audio établie
     val answered: Boolean = false,  // l'appelé a répondu : son micro est ouvert
     val connectedAtMs: Long = 0L,   // pour le chronomètre affiché
+    val messageLeft: Boolean = false, // terminé sans réponse : ce que j'ai dit est transmis
 )
 
 /**
@@ -42,9 +44,12 @@ object CallManager {
     private val auth get() = FirebaseAuth.getInstance()
     private val signaling = SignalingClient()
     private val userRepo = com.alex.murmure.data.UserRepository()
+    private val messageRepo = com.alex.murmure.data.MessageRepository()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
     private var webrtc: WebRtcManager? = null
+    private var recorder: VoiceRecorder? = null   // ce que je dis tant qu'on ne m'a pas répondu
+    private var earlyMic: EarlyMic? = null
     private var callListener: ListenerRegistration? = null
     private var candidateListener: ListenerRegistration? = null
     private var incomingListener: ListenerRegistration? = null
@@ -154,7 +159,7 @@ object CallManager {
 
     fun declinePending(callId: String) {
         val s = _state.value
-        if (s.phase == CallPhase.INCOMING && s.callId == callId) hangUp()
+        if (s.phase == CallPhase.INCOMING && s.callId == callId) hangUp(declined = true)
     }
 
     // ---------- APPELANT ----------
@@ -167,6 +172,7 @@ object CallManager {
         )
         setupAudio()
         webrtc = buildWebRtc(callId, fromCaller = true).also { it.start(micOpen = true) }
+        recorder = VoiceRecorder().also { voice -> earlyMic = EarlyMic(voice).also { it.start() } }
         hangUpIfStuck(callId, CallPhase.DIALING, 45_000)
 
         webrtc?.createOffer { offerSdp ->
@@ -199,6 +205,8 @@ object CallManager {
             if (sdp != null && _state.value.phase == CallPhase.DIALING) {
                 _state.value = _state.value.copy(phase = CallPhase.CONNECTING)
                 hangUpIfStuck(callId, CallPhase.CONNECTING, 30_000)
+                // Avant d'appliquer la réponse : c'est là que WebRTC ouvre le micro.
+                stopEarlyMic()
                 webrtc?.setRemoteAnswer(sdp) {
                     // Un candidat ajouté avant la réponse serait perdu par WebRTC.
                     scope.launch {
@@ -211,9 +219,11 @@ object CallManager {
             }
             // Réponse (une version plus ancienne l'envoie dès la liaison : même effet).
             if (data["status"] == "connected" && _state.value.callId == callId) {
+                recorder = null
                 _state.value = _state.value.copy(answered = true)
                 connectIfReady()
             }
+            if (data["declined"] == true) recorder = null
             if (data["status"] == "ended") hangUp()
         }
     }
@@ -227,12 +237,16 @@ object CallManager {
         _state.value = s.copy(phase = CallPhase.CONNECTED, connectedAtMs = connectedAtMs)
     }
 
-    fun hangUp() {
+    fun hangUp() = hangUp(declined = false)
+
+    private fun hangUp(declined: Boolean) {
         val s = _state.value
         if (s.phase == CallPhase.IDLE) return
         val duration = if (everConnected) (System.currentTimeMillis() - connectedAtMs) / 1000 else 0
         scope.launch {
-            runCatching { signaling.setStatus(s.callId, "ended") }
+            runCatching {
+                if (declined) signaling.decline(s.callId) else signaling.setStatus(s.callId, "ended")
+            }
             if (s.amCaller) runCatching { signaling.deleteCall(s.callId) }
             // Journalise l'appel dans l'historique.
             runCatching {
@@ -245,13 +259,30 @@ object CallManager {
             }
         }
         everConnected = false; connectedAtMs = 0L
+        stopEarlyMic()
+        val recorded = recorder?.takeIf { it.hasVoice() }
         cleanup()
-        _state.value = CallUiState(phase = CallPhase.ENDED, peerPseudo = s.peerPseudo)
+        if (recorded != null) scope.launch { leaveMessage(s, recorded) }
+        _state.value = CallUiState(
+            phase = CallPhase.ENDED, peerPseudo = s.peerPseudo, messageLeft = recorded != null)
         // Retour à IDLE après un court instant pour laisser l'UI afficher « Terminé ».
         scope.launch {
             kotlinx.coroutines.delay(1200)
             if (_state.value.phase == CallPhase.ENDED) _state.value = CallUiState()
         }
+    }
+
+    /** Le message part tout de suite avec le son ; le texte suit dès qu'il est prêt. */
+    private suspend fun leaveMessage(s: CallUiState, recorded: VoiceRecorder) {
+        runCatching {
+            val (voice, audio) = withContext(Dispatchers.IO) {
+                val voice = recorded.voice()
+                voice to voice.encode(java.io.File(appContext.cacheDir, "${s.callId}.m4a"))
+            }
+            val pseudo = userRepo.currentProfile()?.pseudo ?: "?"
+            messageRepo.leave(s.callId, pseudo, s.peerUid, audio, voice.seconds)
+            Transcriber.transcribe(appContext, voice)?.let { messageRepo.setText(s.callId, it) }
+        }.onFailure { android.util.Log.w("MurmureCall", "message non laissé", it) }
     }
 
     private fun buildWebRtc(callId: String, fromCaller: Boolean) = WebRtcManager(
@@ -291,7 +322,9 @@ object CallManager {
                 }
             }
         },
-        onFailed = { scope.launch { if (_state.value.callId == callId) hangUp() } }
+        onFailed = { scope.launch { if (_state.value.callId == callId) hangUp() } },
+        // Uniquement ma voix d'appelant, et seulement jusqu'à la réponse.
+        onMicSamples = { if (fromCaller) recorder?.add(it.data, it.sampleRate, it.channelCount) }
     )
 
     private fun addRemote(c: Map<String, Any?>) {
@@ -314,11 +347,14 @@ object CallManager {
         }
     }
 
+    private fun stopEarlyMic() { earlyMic?.stop(); earlyMic = null }
+
     private fun cleanup() {
         linkLostJob?.cancel(); linkLostJob = null
         callListener?.remove(); callListener = null
         candidateListener?.remove(); candidateListener = null
         webrtc?.close(); webrtc = null
+        recorder = null
         runCatching {
             val am = appContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
             if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {

@@ -105,7 +105,7 @@ private val DayFormat = DateTimeFormatter.ofPattern("EEEE d MMMM", Locale.FRANCE
 
 private fun CallRecord.localTime() = at?.toDate()?.toInstant()?.atZone(ZoneId.systemDefault())
 
-private fun dayLabel(day: LocalDate?): String {
+internal fun dayLabel(day: LocalDate?): String {
     val today = LocalDate.now()
     return when (day) {
         null -> "Date inconnue"

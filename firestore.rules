@@ -43,6 +43,27 @@ service cloud.firestore {
         && id == request.auth.uid + '_' + request.resource.data.to;
     }
 
+    // Messages laissés sans réponse. On ne peut en laisser qu'à quelqu'un qui nous a dans sa
+    // bande ; seul le destinataire les lit. L'auteur peut encore y ajouter la transcription.
+    function leftToFriend() {
+      return request.auth != null
+        && request.resource.data.from == request.auth.uid
+        && request.auth.uid in get(/databases/$(database)/documents/users/$(request.resource.data.to)).data.friends;
+    }
+    match /messages/{id} {
+      allow create: if leftToFriend();
+      allow read, delete: if request.auth != null && resource.data.to == request.auth.uid;
+      allow update: if request.auth != null && (
+        (resource.data.to == request.auth.uid
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['text', 'read']))
+        || (resource.data.from == request.auth.uid
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['text'])));
+    }
+    match /messageAudio/{id} {
+      allow create: if leftToFriend();
+      allow read, delete: if request.auth != null && resource.data.to == request.auth.uid;
+    }
+
     // Sessions d'appel (signalisation WebRTC)
     match /calls/{callId} {
       // Seuls l'appelant et l'appelé peuvent lire/écrire la session.

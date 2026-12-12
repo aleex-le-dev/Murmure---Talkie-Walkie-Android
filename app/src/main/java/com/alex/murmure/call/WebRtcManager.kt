@@ -3,6 +3,7 @@ package com.alex.murmure.call
 import android.content.Context
 import com.alex.murmure.BuildConfig
 import org.webrtc.*
+import org.webrtc.audio.JavaAudioDeviceModule
 
 /**
  * Enveloppe WebRTC : crée la connexion pair-à-pair, la piste micro, et gère offre/réponse/candidats. Audio uniquement, pas de vidéo.
@@ -15,9 +16,12 @@ class WebRtcManager(
     private val onConnected: () -> Unit,
     private val onDisconnected: () -> Unit,
     private val onFailed: () -> Unit,
+    /** Son du micro, pour garder un message si personne ne répond. */
+    private val onMicSamples: ((JavaAudioDeviceModule.AudioSamples) -> Unit)? = null,
 ) {
     private val eglBase: EglBase = EglBase.create()
     private val factory: PeerConnectionFactory
+    private val audioDevice: JavaAudioDeviceModule
     private var peerConnection: PeerConnection? = null
     private var localAudioTrack: AudioTrack? = null
     private var audioSource: AudioSource? = null
@@ -45,7 +49,11 @@ class WebRtcManager(
         )
         val encoder = DefaultVideoEncoderFactory(eglBase.eglBaseContext, true, true)
         val decoder = DefaultVideoDecoderFactory(eglBase.eglBaseContext)
+        audioDevice = JavaAudioDeviceModule.builder(context)
+            .setSamplesReadyCallback { onMicSamples?.invoke(it) }
+            .createAudioDeviceModule()
         factory = PeerConnectionFactory.builder()
+            .setAudioDeviceModule(audioDevice)
             .setVideoEncoderFactory(encoder)
             .setVideoDecoderFactory(decoder)
             .createPeerConnectionFactory()
@@ -126,6 +134,7 @@ class WebRtcManager(
         runCatching { pc.dispose() }
         runCatching { audioSource?.dispose() }
         runCatching { factory.dispose() }
+        runCatching { audioDevice.release() }
         runCatching { eglBase.release() }
     }
 
