@@ -133,3 +133,11 @@ fun SectionTitle(text: String) = Text(
     style = MaterialTheme.typography.titleSmall,
     color = MaterialTheme.colorScheme.onSurfaceVariant
 )
+
+/** Contenu centré qui défile quand même : sans ça, « tirer pour actualiser » ne réagit pas. */
+@Composable
+fun CenteredScroll(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+    androidx.compose.foundation.lazy.LazyColumn(modifier) {
+        item { Box(Modifier.fillParentMaxSize(), contentAlignment = Alignment.Center) { content() } }
+    }
+}

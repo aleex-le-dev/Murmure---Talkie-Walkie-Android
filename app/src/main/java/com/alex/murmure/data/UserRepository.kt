@@ -33,6 +33,12 @@ class UserRepository(
         return snap.toObject(UserProfile::class.java)
     }
 
+    /** Échoue si le serveur est injoignable, au lieu de se contenter du cache. */
+    suspend fun checkServer() {
+        val me = uid ?: return
+        users.document(me).get(Source.SERVER).await()
+    }
+
     val uid: String? get() = auth.currentUser?.uid
 
     /** Mon profil, en temps réel. */
@@ -171,6 +177,14 @@ class UserRepository(
                 mapOf("online" to online, "lastSeen" to FieldValue.serverTimestamp())
             ).await()
         }
+    }
+
+    /** À la déconnexion, tant que j'ai encore le droit d'écrire : hors ligne, et plus de push ici. */
+    suspend fun leave() {
+        val uid = auth.currentUser?.uid ?: return
+        users.document(uid).update(
+            mapOf("online" to false, "lastSeen" to FieldValue.serverTimestamp(), "fcmToken" to "")
+        ).await()
     }
 
     /** Ajoute un appel à l'historique (côté utilisateur courant). */

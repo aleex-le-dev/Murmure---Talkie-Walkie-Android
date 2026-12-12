@@ -19,6 +19,7 @@ import androidx.lifecycle.viewModelScope
 import com.alex.murmure.data.CallRecord
 import com.alex.murmure.data.UserRepository
 import com.alex.murmure.ui.components.Avatar
+import com.alex.murmure.ui.components.CenteredScroll
 import com.alex.murmure.ui.components.EmptyState
 import com.alex.murmure.ui.components.SectionTitle
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -36,7 +37,10 @@ class HistoryViewModel(private val repo: UserRepository = UserRepository()) : Vi
     private val _loading = MutableStateFlow(true)
     val loading: StateFlow<Boolean> = _loading.asStateFlow()
 
+    private var account: String? = null
+
     fun load() = viewModelScope.launch {
+        if (account != repo.uid) { account = repo.uid; _items.value = emptyList() }
         _loading.value = true
         runCatching { repo.loadHistory() }.onSuccess { _items.value = it }
         _loading.value = false
@@ -46,7 +50,7 @@ class HistoryViewModel(private val repo: UserRepository = UserRepository()) : Vi
 @Composable
 fun HistoryContent(items: List<CallRecord>, loading: Boolean, modifier: Modifier = Modifier) {
     if (items.isEmpty()) {
-        Box(modifier, Alignment.Center) {
+        CenteredScroll(modifier) {
             if (loading) CircularProgressIndicator()
             else EmptyState("Aucun échange", "Tes échanges avec ta bande apparaîtront ici.")
         }

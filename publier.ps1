@@ -14,11 +14,16 @@ foreach ($cle in 'turn.host', 'turn.user', 'turn.password') {
     }
 }
 
-# Numero de version : Android exige que versionCode augmente.
+# Numero interne calcule depuis la version, pour que les deux correspondent :
+# 0.13.0 -> 1300, 0.13.1 -> 1301, 1.2.3 -> 10203. Android exige qu'il augmente.
+$v = [version]$Version
+if ($v.Minor -gt 99 -or $v.Build -gt 99) { throw "Version invalide : chaque nombre doit rester sous 100." }
+$code = $v.Major * 10000 + $v.Minor * 100 + $v.Build
 $file = 'app/build.gradle.kts'
 $original = Get-Content $file -Raw
 if ($original -notmatch "versionName = `"$([regex]::Escape($Version))`"") {
-    $code = [int][regex]::Match($original, 'versionCode = (\d+)').Groups[1].Value + 1
+    $actuel = [int][regex]::Match($original, 'versionCode = (\d+)').Groups[1].Value
+    if ($code -le $actuel) { throw "La version $Version ($code) doit etre superieure a l'actuelle ($actuel)." }
     $updated = $original -replace 'versionCode = \d+', "versionCode = $code" `
         -replace 'versionName = "[^"]*"', "versionName = `"$Version`""
     Set-Content $file $updated -NoNewline
@@ -39,11 +44,10 @@ if ($LASTEXITCODE -ne 0) { throw "L'envoi a Firebase a echoue (voir le message c
 # Attention : remplace toute la configuration Remote Config du projet (rien d'autre ne l'utilise).
 $url = [regex]::Match(($sortie -join "`n"), 'https://appdistribution\.firebase\.google\.com/testerapps/[\w:./-]+').Value
 if (-not $url) { throw "APK envoye, mais lien de telechargement introuvable : l'icone de mise a jour n'apparaitra pas." }
-$code = [regex]::Match((Get-Content $file -Raw), 'versionCode = (\d+)').Groups[1].Value
 $dir = 'build/annonce'
 New-Item -ItemType Directory -Force $dir | Out-Null
 @{ parameters = @{
-    latest_version_code = @{ defaultValue = @{ value = $code }; valueType = 'NUMBER' }
+    latest_version_code = @{ defaultValue = @{ value = "$code" }; valueType = 'NUMBER' }
     update_url = @{ defaultValue = @{ value = $url }; valueType = 'STRING' }
 } } | ConvertTo-Json -Depth 5 | Set-Content "$dir/remoteconfig.json" -Encoding ascii
 # Chemin absolu : firebase-tools le lit depuis le dossier courant, pas celui de la config.

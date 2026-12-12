@@ -95,12 +95,6 @@ object CallManager {
         incomingListener?.remove(); incomingListener = null
     }
 
-    /** Marque hors ligne + arrête l'écoute (à la déconnexion). */
-    fun goOffline() {
-        stopListening()
-        scope.launch { runCatching { userRepo.setOnline(false) } }
-    }
-
     /**
      * Appel entrant : on établit la liaison aussitôt pour entendre l'appelant. Notre micro
      * n'est ouvert que par [reply].
@@ -173,17 +167,33 @@ object CallManager {
         setupAudio()
         webrtc = buildWebRtc(callId, fromCaller = true).also { it.start(micOpen = true) }
         recorder = VoiceRecorder().also { voice -> earlyMic = EarlyMic(voice).also { it.start() } }
-        hangUpIfStuck(callId, CallPhase.DIALING, 45_000)
+        giveUpSearching(callId)
 
         webrtc?.createOffer { offerSdp ->
             scope.launch {
                 val myPseudo = runCatching { userRepo.currentProfile()?.pseudo }.getOrNull() ?: "?"
+                // « Terminer » touché entre-temps : créer l'appel ferait sonner l'autre pour rien.
+                if (_state.value.callId != callId) return@launch
                 runCatching { signaling.createCall(callId, me(), myPseudo, friendUid, offerSdp) }
-                    .onFailure { hangUp(); return@launch }
+                    .onFailure { endIfCurrent(callId); return@launch }
                 // On n'écoute qu'une fois le document créé : avant, les règles Firestore
                 // refusent la lecture et l'écoute meurt (la réponse n'arrive jamais).
                 if (_state.value.callId == callId) listenAnswer(callId)
             }
+        }
+    }
+
+    /** Personne au bout de 45 s : on s'arrête, sauf au milieu d'une phrase (3 minutes au plus). */
+    private fun giveUpSearching(callId: String) {
+        scope.launch {
+            var waited = 45_000L
+            kotlinx.coroutines.delay(waited)
+            while (waited < 180_000 && _state.value.callId == callId && recorder?.isTalking() == true) {
+                kotlinx.coroutines.delay(1_000)
+                waited += 1_000
+            }
+            val s = _state.value
+            if (s.callId == callId && s.phase == CallPhase.DIALING) hangUp()
         }
     }
 

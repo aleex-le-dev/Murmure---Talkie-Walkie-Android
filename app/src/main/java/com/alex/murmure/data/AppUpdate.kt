@@ -54,9 +54,10 @@ object AppUpdate {
         awaitClose { listener.remove() }
     }
 
-    /** Hors ligne, on garde simplement la dernière valeur connue. */
-    private suspend fun refresh() {
+    /** Hors ligne, on garde simplement la dernière valeur connue. [force] : ignore les 15 minutes. */
+    suspend fun refresh(force: Boolean = false) {
         try {
+            if (force) config.fetch(0).await()
             config.fetchAndActivate().await()
         } catch (e: CancellationException) {
             throw e

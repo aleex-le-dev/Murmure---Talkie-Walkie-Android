@@ -13,6 +13,7 @@ import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.LifecycleService
 import com.alex.murmure.data.MessageRepository
 import com.alex.murmure.data.Nearby
+import com.alex.murmure.data.UserProfile
 import com.alex.murmure.data.UserRepository
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
@@ -75,6 +76,7 @@ class CallService : LifecycleService() {
                 if (inboxJob?.isActive != true) inboxJob = lifecycleScope.launch {
                     launch { announceMessages() }
                     launch { announceAccepted() }
+                    launch { signalPresence() }
                 }
                 Nearby.announce(this)
             }
@@ -83,6 +85,14 @@ class CallService : LifecycleService() {
     }
 
     private var inboxJob: Job? = null
+
+    private suspend fun signalPresence() {
+        val repo = UserRepository()
+        while (true) {
+            repo.setOnline(true)
+            delay(UserProfile.PRESENCE_MS)
+        }
+    }
 
     /**
      * Prévient quand une de mes invitations est acceptée. Celles en attente sont gardées sur le

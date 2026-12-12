@@ -9,6 +9,7 @@ import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Voicemail
 import androidx.compose.material3.*
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
@@ -21,7 +22,10 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import com.alex.murmure.data.AppUpdate
 import com.alex.murmure.data.Nearby
 import com.alex.murmure.data.UserProfile
@@ -64,13 +68,32 @@ fun HomeScreen(
     val context = LocalContext.current
     val uriHandler = LocalUriHandler.current
     var updateUrl by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(Unit) {
+    // Change à chaque « tirer pour actualiser » : relance toutes les écoutes.
+    var refreshCount by remember { mutableIntStateOf(0) }
+    var refreshing by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    fun refresh() {
+        if (refreshing) return
+        refreshing = true
+        scope.launch {
+            coroutineScope {
+                launch { withTimeoutOrNull(8_000) { AppUpdate.refresh(force = true) } }
+                launch { withTimeoutOrNull(8_000) { historyVm.load().join() } }
+                launch { friendsVm.checkServer() }
+                // Assez longtemps pour que le geste se voie.
+                launch { delay(600) }
+            }
+            refreshCount++
+            refreshing = false
+        }
+    }
+    LaunchedEffect(refreshCount) {
         (context as ComponentActivity).lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             AppUpdate.watch().collect { updateUrl = it }
         }
     }
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(refreshCount) {
         (context as ComponentActivity).lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             launch { messagesVm.watch() }
             friendsVm.watch()
@@ -102,7 +125,7 @@ fun HomeScreen(
 
     HomeScaffold(
         tab = tab, onTab = { tab = it }, me = me, requestCount = requests.size,
-        unreadCount = messages.unread,
+        unreadCount = messages.unread, refreshing = refreshing, onRefresh = ::refresh,
         onUpdate = updateUrl?.let { url -> { runCatching { uriHandler.openUri(url) } } },
         onAccount = { showAccount = true }, onSearch = { showSearch = true }, snackbar = snackbar
     ) { modifier ->
@@ -184,6 +207,8 @@ fun HomeScaffold(
     me: UserProfile?,
     requestCount: Int,
     unreadCount: Int,
+    refreshing: Boolean,
+    onRefresh: () -> Unit,
     onAccount: () -> Unit,
     onSearch: () -> Unit,
     snackbar: SnackbarHostState,
@@ -241,7 +266,9 @@ fun HomeScaffold(
             if (onUpdate != null) Box(Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp)) {
                 UpdateBanner(onUpdate)
             }
-            content(Modifier.weight(1f).fillMaxWidth())
+            PullToRefreshBox(refreshing, onRefresh, Modifier.weight(1f).fillMaxWidth()) {
+                content(Modifier.fillMaxSize())
+            }
         }
     }
 }

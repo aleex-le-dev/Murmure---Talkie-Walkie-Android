@@ -26,6 +26,10 @@ class VoiceRecorder {
     @Synchronized
     fun hasVoice() = voicedMs >= MIN_VOICE_MS
 
+    /** Vrai si on parlait encore il y a moins de 4 secondes. */
+    @Synchronized
+    fun isTalking() = hasVoice() && pcm.size() - lastVoice < 4 * 2 * rate
+
     /** [data] : échantillons 16 bits, petit-boutistes. */
     @Synchronized
     fun add(data: ByteArray, sampleRate: Int, channels: Int) {

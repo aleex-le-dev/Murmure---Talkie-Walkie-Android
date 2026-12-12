@@ -20,6 +20,7 @@ import com.alex.murmure.data.FriendRequest
 import com.alex.murmure.data.UserProfile
 import com.alex.murmure.ui.components.*
 import com.alex.murmure.ui.theme.LocalSignals
+import kotlinx.coroutines.delay
 
 @Composable
 fun FriendsContent(
@@ -32,8 +33,16 @@ fun FriendsContent(
     onDecline: (FriendRequest) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val sorted = remember(friends) {
-        friends.sortedWith(compareByDescending<UserProfile> { it.isReallyOnline() }
+    // Quelqu'un qui disparaît n'envoie rien : c'est le temps qui passe qui le met hors ligne.
+    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(friends) {
+        while (true) {
+            now = System.currentTimeMillis()
+            delay(30_000)
+        }
+    }
+    val sorted = remember(friends, now) {
+        friends.sortedWith(compareByDescending<UserProfile> { it.isReallyOnline(now) }
             .thenBy { it.pseudo.lowercase() })
     }
     LazyColumn(
@@ -58,7 +67,7 @@ fun FriendsContent(
         }
         itemsIndexed(sorted, key = { _, friend -> friend.uid }) { i, friend ->
             FriendRow(
-                friend, groupShape(i, sorted.size), divider = i < sorted.lastIndex,
+                friend, now, groupShape(i, sorted.size), divider = i < sorted.lastIndex,
                 onCall = { onCall(friend) }, onOpen = { onOpen(friend) }
             )
         }
@@ -92,10 +101,10 @@ internal fun UpdateBanner(onUpdate: () -> Unit) {
 
 @Composable
 private fun FriendRow(
-    friend: UserProfile, shape: Shape, divider: Boolean, onCall: () -> Unit, onOpen: () -> Unit,
+    friend: UserProfile, now: Long, shape: Shape, divider: Boolean, onCall: () -> Unit, onOpen: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
-    val online = friend.isReallyOnline()
+    val online = friend.isReallyOnline(now)
     Surface(shape = shape, color = colors.surface, modifier = Modifier.fillMaxWidth()) {
         Column {
             Row(
@@ -109,7 +118,7 @@ private fun FriendRow(
                     Text(friend.pseudo, style = MaterialTheme.typography.titleMedium,
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(
-                        presenceLabel(friend), style = MaterialTheme.typography.bodyMedium,
+                        presenceLabel(friend, now), style = MaterialTheme.typography.bodyMedium,
                         color = if (online) LocalSignals.current.online else colors.onSurfaceVariant
                     )
                 }
@@ -122,10 +131,10 @@ private fun FriendRow(
     }
 }
 
-internal fun presenceLabel(friend: UserProfile): String {
-    if (friend.isReallyOnline()) return "En ligne"
+internal fun presenceLabel(friend: UserProfile, now: Long = System.currentTimeMillis()): String {
+    if (friend.isReallyOnline(now)) return "En ligne"
     val seen = friend.lastSeen?.toDate()?.time ?: return "Hors ligne"
-    val minutes = (System.currentTimeMillis() - seen) / 60_000
+    val minutes = (now - seen) / 60_000
     return when {
         minutes < 1 -> "Vu à l'instant"
         minutes < 60 -> "Vu il y a $minutes min"

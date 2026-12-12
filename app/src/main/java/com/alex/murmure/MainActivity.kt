@@ -210,7 +210,6 @@ private fun AppRoot(
                         openMessages = openMessages, onMessagesOpened = onMessagesOpened,
                         onSignOut = {
                             CallService.stop(context)
-                            CallManager.goOffline()
                             vm.signOut()
                         },
                         onStartCall = { friend ->

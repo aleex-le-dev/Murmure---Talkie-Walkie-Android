@@ -1,5 +1,6 @@
 package com.alex.murmure.data
 
+import android.content.Context
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.Blob
 import com.google.firebase.firestore.FieldValue
@@ -8,12 +9,14 @@ import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.tasks.await
+import java.io.File
 
 /** Messages laissés quand personne n'a répondu. Le son est à part : on ne le charge qu'au besoin. */
 class MessageRepository(
     private val db: FirebaseFirestore = FirebaseFirestore.getInstance(),
     private val auth: FirebaseAuth = FirebaseAuth.getInstance(),
 ) {
+    val uid: String? get() = auth.currentUser?.uid
     private val messages get() = db.collection("messages")
     private val sounds get() = db.collection("messageAudio")
 
@@ -58,5 +61,15 @@ class MessageRepository(
             batch.delete(messages.document(id))
             batch.delete(sounds.document(id))
         }.await()
+    }
+
+    companion object {
+        /** Son gardé sur le téléphone, pour ne le télécharger qu'une fois. */
+        fun soundFile(context: Context, id: String) = File(context.cacheDir, "message-$id.m4a")
+
+        /** À la déconnexion : la personne suivante ne doit rien retrouver. */
+        fun clearSounds(context: Context) {
+            context.cacheDir.listFiles { f -> f.name.startsWith("message-") }?.forEach { it.delete() }
+        }
     }
 }

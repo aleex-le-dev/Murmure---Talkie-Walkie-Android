@@ -13,10 +13,17 @@ data class UserProfile(
     val lastSeen: Timestamp? = null,          // dernière activité
     val fcmToken: String = ""                 // jeton pour les notifications push
 ) {
-    /** En ligne si le drapeau est vrai ET vu il y a moins de 2 minutes. */
-    fun isReallyOnline(): Boolean {
+    /**
+     * Joignable : le service signale sa présence toutes les 5 minutes ([PRESENCE_MS]). Au-delà
+     * de deux signaux manqués, le téléphone est éteint, sans réseau, ou l'app est arrêtée.
+     */
+    fun isReallyOnline(now: Long = System.currentTimeMillis()): Boolean {
         if (!online) return false
         val seen = lastSeen?.toDate()?.time ?: return false
-        return System.currentTimeMillis() - seen < 2 * 60 * 1000
+        return now - seen < 2 * PRESENCE_MS + 60_000
+    }
+
+    companion object {
+        const val PRESENCE_MS = 5 * 60_000L
     }
 }

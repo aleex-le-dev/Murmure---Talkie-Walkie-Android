@@ -28,6 +28,7 @@ import com.alex.murmure.call.Voice
 import com.alex.murmure.data.MessageRepository
 import com.alex.murmure.data.VoiceMessage
 import com.alex.murmure.ui.components.Avatar
+import com.alex.murmure.ui.components.CenteredScroll
 import com.alex.murmure.ui.components.EmptyState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -59,12 +60,21 @@ class MessagesViewModel(app: Application) : AndroidViewModel(app) {
     val state: StateFlow<MessagesState> = _state.asStateFlow()
     private var player: MediaPlayer? = null
     private val tried = mutableSetOf<String>()
+    private var account: String? = null
 
     private fun update(change: MessagesState.() -> MessagesState) { _state.value = _state.value.change() }
 
-    suspend fun watch() = repo.watch()
-        .catch { update { copy(loading = false) } }
-        .collect { update { copy(items = it, loading = false) } }
+    suspend fun watch() {
+        // Un autre compte sur ce téléphone : ne pas lui montrer les messages du précédent.
+        if (account != repo.uid) {
+            account = repo.uid
+            tried.clear()
+            update { MessagesState(canTranscribe = canTranscribe) }
+        }
+        repo.watch()
+            .catch { update { copy(loading = false) } }
+            .collect { update { copy(items = it, loading = false) } }
+    }
 
     /** L'écran est affiché avec ces messages. */
     fun onShown(items: List<VoiceMessage>) {
@@ -94,7 +104,7 @@ class MessagesViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private fun cached(id: String) = File(getApplication<Application>().cacheDir, "message-$id.m4a")
+    private fun cached(id: String) = MessageRepository.soundFile(getApplication(), id)
 
     private suspend fun soundFile(id: String): File = withContext(Dispatchers.IO) {
         cached(id).apply { if (!exists()) writeBytes(repo.audio(id)) }
@@ -153,7 +163,7 @@ fun MessagesContent(
     modifier: Modifier = Modifier,
 ) {
     if (state.items.isEmpty()) {
-        Box(modifier, Alignment.Center) {
+        CenteredScroll(modifier) {
             if (state.loading) CircularProgressIndicator()
             else EmptyState("Aucun message",
                 "Si on te parle en ton absence, tu retrouveras ici ce qui a été dit.")

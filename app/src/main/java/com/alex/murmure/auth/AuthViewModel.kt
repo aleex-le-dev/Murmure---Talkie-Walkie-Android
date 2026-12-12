@@ -3,12 +3,14 @@ package com.alex.murmure.auth
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.alex.murmure.data.MessageRepository
 import com.alex.murmure.data.UserRepository
 import com.google.firebase.auth.FirebaseAuth
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 /** Les grands états de l'application au démarrage. */
 sealed interface AuthState {
@@ -73,8 +75,14 @@ class AuthViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun signOut() {
-        googleClient.signOut()
-        _state.value = AuthState.SignedOut
+        viewModelScope.launch {
+            _state.value = AuthState.Loading
+            // Avant de se déconnecter : après, la base refuse l'écriture. Sans réseau, on n'attend pas.
+            withTimeoutOrNull(3_000) { runCatching { repo.leave() } }
+            MessageRepository.clearSounds(getApplication())
+            googleClient.signOut()
+            _state.value = AuthState.SignedOut
+        }
     }
 
     fun clearError() { _error.value = null }

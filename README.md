@@ -24,13 +24,14 @@ Pas de numéro à composer : votre voix sort tout de suite chez votre proche, qu
 - 🏷️ **Pseudo unique** et **ajout d'amis** réciproque par pseudo
 - 🎙️ **Mains libres** : la voix de l'appelant s'entend aussitôt ; « Répondre » ouvre l'autre micro, sans rien maintenir
 - 📞 **Appels entrants** en plein écran, même téléphone verrouillé (bandeau Répondre/Refuser s'il est utilisé)
-- 🔔 **Réveil push (FCM)** : recevez un appel même l'application fermée
-- 🟢 **Présence en ligne** des proches en temps réel
+- 📼 **Messages en cas d'absence** : sans réponse, ce qui a été dit arrive en texte et en audio
+- 📡 **Recherche sur le même Wi-Fi** pour inviter sans échanger de pseudo
+- 🟢 **Présence** : qui est joignable en ce moment (signal toutes les 5 minutes)
 - 🕘 **Historique** des appels (sortants, entrants, manqués, durée)
-- 🎨 **Interface Material 3**, thèmes clair et sombre selon le téléphone
+- 🎨 **Interface Material 3**, thèmes clair et sombre selon le téléphone ou au choix
 
 > **Respect de la vie privée by design** : le micro ne s'active que pendant
-> un appel que vous avez passé, ou après avoir touché « Répondre » (indicateur micro Android visible). Chaque
+> un appel que vous avez passé (dès la recherche du signal, pour garder votre message si personne ne répond), ou après avoir touché « Répondre » (indicateur micro Android visible). Chaque
 > personne installe l'app sur son propre téléphone et parle en connaissance de cause.
 
 ---
@@ -77,8 +78,9 @@ Firebase ── Auth (Google) ── Firestore (profils, amis, signal, historiqu
 | Authentification | Firebase Auth + **Credential Manager** (Google) |
 | Base de données | **Cloud Firestore** |
 | Voix temps réel | **WebRTC** (`io.getstream:stream-webrtc-android`) |
-| Arrière-plan | Foreground Service (`microphone` + `dataSync`) |
-| Push | **Firebase Cloud Messaging** + Cloud Function (Node 20) |
+| Arrière-plan | Foreground Service (`microphone`, `mediaPlayback`, `specialUse`) |
+| Transcription | Moteur vocal du téléphone (Android 13+), rien n'est envoyé à un service tiers |
+| Push | **Firebase Cloud Messaging** + Cloud Function (à déployer) |
 | Build | Gradle 8.11 · AGP 8.7 · minSdk 26 / targetSdk 35 |
 
 ---
@@ -143,8 +145,10 @@ privé, seules les personnes invitées peuvent l'installer.
 .\publier.ps1 0.3.0 "Ce qui change"
 ```
 
-Chaque personne invitée reçoit un e-mail, et une icône de mise à jour apparaît
-en haut de l'app (sous 15 minutes environ) tant que la nouvelle version n'est pas installée.
+Le numéro interne suit la version : `0.13.0` donne `1300`, `0.13.1` donne `1301`.
+
+Chaque personne invitée reçoit un e-mail, et un bandeau apparaît en direct
+en haut de l'app tant que la nouvelle version n'est pas installée.
 Elle ouvre la page de téléchargement dans le navigateur.
 Android demande toujours une confirmation avant d'installer.
 
@@ -157,16 +161,21 @@ Android demande toujours une confirmation avant d'installer.
 
 Dès l'appel, la voix de l'appelant sort du téléphone du proche, sans action de sa part
 (réservé aux personnes de sa liste). Son propre micro reste éteint jusqu'à ce qu'il touche
-**« Répondre »** ; les deux micros restent ensuite ouverts jusqu'à **« Raccrocher »**.
+**« Répondre »** ; les deux micros restent ensuite ouverts jusqu'à **« Terminer »**.
 
-> ⚠️ **TURN requis entre réseaux différents.** Le projet utilise des serveurs **STUN**
-> gratuits (Google), suffisants sur un **même Wi-Fi**. Entre deux réseaux (ex. 4G ↔
-> Wi-Fi), ajoutez un **serveur TURN** (Metered, Twilio ou `coturn`) dans
-> [`WebRtcManager.kt`](app/src/main/java/com/alex/murmure/call/WebRtcManager.kt).
+> ⚠️ **TURN requis entre réseaux différents** (ex. 4G ↔ Wi-Fi). Renseignez `turn.host`,
+> `turn.user` et `turn.password` dans `local.properties`, qui n'est jamais envoyé sur GitHub.
+
+**Sans réponse**, la voix de l'appelant devient un message : le son dans `messageAudio`, le
+texte dans `messages`. Seul le destinataire peut les lire. Rien n'est laissé s'il a répondu ou
+coupé lui-même.
 
 ---
 
 ## 🔔 Notifications push (appel reçu app fermée)
+
+> **Pas encore déployée** : tant qu'elle ne l'est pas, l'app doit tourner en arrière-plan pour
+> recevoir un appel.
 
 Une Cloud Function ([`functions/index.js`](functions/index.js)) envoie un push FCM
 dès qu'un appel est créé dans Firestore.
@@ -192,17 +201,19 @@ app/src/main/java/com/alex/murmure/
 │   └── AuthViewModel.kt
 ├── data/                      Modèles + accès Firestore
 │   ├── UserProfile.kt · CallRecord.kt
-│   └── UserRepository.kt
+│   ├── UserRepository.kt      Profil, bande, invitations
+│   └── MessageRepository.kt   Messages laissés sans réponse
 ├── call/                      Cœur temps réel
 │   ├── SignalingClient.kt     Échange SDP/ICE via Firestore
 │   ├── WebRtcManager.kt       Connexion audio pair-à-pair
 │   ├── CallManager.kt         Orchestration des appels (singleton)
+│   ├── VoiceRecorder.kt · EarlyMic.kt · Transcriber.kt   Message laissé et son texte
 │   ├── CallService.kt         Service de premier plan
 │   ├── MurmureMessagingService.kt   Réception FCM
 │   └── Notifications.kt
 └── ui/
     ├── theme/                 Couleurs, typo, Material 3
-    └── screens/               SignIn · Pseudo · Home (Friends, History) · Call
+    └── screens/               SignIn · Pseudo · Home (Friends, Messages, History) · Search · Call
 functions/                     Cloud Function FCM (Node 20)
 firestore.rules                Règles de sécurité Firestore
 ```
@@ -214,10 +225,11 @@ firestore.rules                Règles de sécurité Firestore
 - [x] Connexion Google, pseudo, amis
 - [x] Voix en direct (push-to-talk, WebRTC)
 - [x] Service arrière-plan + appels entrants
-- [x] Push FCM, présence en ligne, historique
-- [ ] Serveur TURN intégré (voix fiable sur tous réseaux)
+- [x] Présence, historique
+- [x] Serveur TURN (voix fiable sur tous réseaux)
+- [x] Messages en cas d'absence, avec transcription
+- [ ] Déployer le réveil push (app fermée)
 - [ ] Salons de groupe (plus de 2 participants)
-- [ ] Messages vocaux asynchrones
 - [ ] Chiffrement de bout en bout renforcé (DTLS-SRTP déjà actif via WebRTC)
 
 ---
@@ -226,7 +238,7 @@ firestore.rules                Règles de sécurité Firestore
 
 | Sujet | Détail |
 |---|---|
-| **Réseaux croisés** | Nécessite un serveur TURN (voir ci-dessus) |
+| **Transcription** | Android 13 minimum sur l'un des deux téléphones |
 | **Cloud Functions** | Plan Blaze requis pour le réveil « app tuée » |
 | **Xiaomi / HyperOS** | Activer *Démarrage auto* + batterie sans restriction pour l'arrière-plan |
 

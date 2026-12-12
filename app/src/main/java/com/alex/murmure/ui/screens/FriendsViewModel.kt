@@ -17,6 +17,7 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 class FriendsViewModel(
     private val repo: UserRepository = UserRepository()
@@ -90,6 +91,12 @@ class FriendsViewModel(
         if (arrived.isNotEmpty()) _message.value =
             arrived.joinToString { "@${it.pseudo}" } +
                 if (arrived.size == 1) " a rejoint ta bande" else " ont rejoint ta bande"
+    }
+
+    /** Les listes sont déjà en direct : on vérifie surtout que le réseau répond. */
+    suspend fun checkServer() {
+        val ok = withTimeoutOrNull(8_000) { runCatching { repo.checkServer() }.isSuccess } == true
+        if (!ok) _message.value = "Impossible d'actualiser. Vérifie ton réseau."
     }
 
     /** [onDone] reçoit le message d'erreur, ou null si le pseudo est changé. */
