@@ -20,8 +20,8 @@ android {
         applicationId = "com.alex.murmure"
         minSdk = 26          // Android 8.0 — couvre ~98% des appareils
         targetSdk = 35
-        versionCode = 1300
-        versionName = "0.13.0"
+        versionCode = 1400
+        versionName = "0.14.0"
     }
 
     defaultConfig {

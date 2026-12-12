@@ -5,15 +5,14 @@ import androidx.lifecycle.viewModelScope
 import com.alex.murmure.data.FriendRequest
 import com.alex.murmure.data.UserProfile
 import com.alex.murmure.data.UserRepository
-import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.launch
@@ -48,19 +47,17 @@ class FriendsViewModel(
     private val newcomers = mutableSetOf<String>()
 
     /** Suit ma bande et mes invitations en direct, tant que l'écran est visible. */
-    @OptIn(ExperimentalCoroutinesApi::class)
     suspend fun watch() = coroutineScope {
         if (account != repo.uid) reset()
         launch {
-            repo.watchMe().onEach(::onMe).map { it?.friends.orEmpty() }.distinctUntilChanged()
-                .flatMapLatest { repo.watchProfiles(it) }
+            val mine = repo.watchMe().onEach(::onMe).map { it?.friends.orEmpty() }.distinctUntilChanged()
+            combine(mine, repo.watchFriends()) { uids, people -> people.filter { it.uid in uids } }
                 .collectSafely { _friends.value = it; _loading.value = false; welcome(it) }
         }
         launch { repo.watchReceived().collectSafely { _requests.value = it } }
         launch {
-            repo.watchSent().map { sent -> sent.map { it.to } }.distinctUntilChanged()
-                .flatMapLatest { repo.watchProfiles(it) }
-                .collectSafely { people -> _sent.value = people.map { it.pseudo.lowercase() }.toSet() }
+            repo.watchSent()
+                .collectSafely { all -> _sent.value = all.map { it.toPseudo.lowercase() }.toSet() }
         }
     }
 

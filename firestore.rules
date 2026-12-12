@@ -2,14 +2,53 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
 
+    // Tant que toute la bande n'a pas la version 0.14.0, les anciennes versions doivent encore
+    // pouvoir chercher un profil par pseudo et se renommer sans réserver le pseudo.
+    // Passer à false une fois tout le monde à jour : c'est ce qui ferme vraiment les profils.
+    function transition() { return true; }
+
+    function myPseudo() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data.pseudo;
+    }
+
+    // À qui appartient chaque pseudo. Une fiche par pseudo : pas de doublon possible.
+    match /pseudos/{name} {
+      function profileAfter() {
+        return getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+      }
+      // On peut demander un pseudo précis, jamais la liste.
+      allow get: if request.auth != null;
+      // Seulement le pseudo de son propre profil, et seulement s'il est libre ou déjà à soi.
+      allow create, update: if request.auth != null
+        && (resource == null || resource.data.uid == request.auth.uid)
+        && request.resource.data.keys().hasOnly(['uid', 'pseudo'])
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.pseudo == profileAfter().pseudo
+        && name == '@' + profileAfter().pseudoLower;
+      // On ne libère un pseudo qu'en en prenant un autre.
+      allow delete: if request.auth != null && resource.data.uid == request.auth.uid
+        && name != '@' + profileAfter().pseudoLower;
+    }
+
     // Profils utilisateurs
     match /users/{uid} {
-      // Tout utilisateur connecté peut LIRE un profil
-      // (nécessaire pour rechercher un pseudo et afficher ses amis).
-      allow read: if request.auth != null;
+      // Lisible par soi et par sa bande.
+      allow read: if request.auth != null
+        && (request.auth.uid == uid || request.auth.uid in resource.data.friends || transition());
 
-      // On ne peut créer/modifier QUE son propre document...
-      allow create, update: if request.auth != null && request.auth.uid == uid;
+      function ownsPseudo() {
+        let p = request.resource.data;
+        return p.pseudo.matches('^[a-zA-Z0-9_.]{3,20}$')
+          && p.pseudoLower == p.pseudo.lower()
+          && getAfter(/databases/$(database)/documents/pseudos/$('@' + p.pseudoLower)).data.uid == uid;
+      }
+      // On ne peut créer/modifier QUE son propre document, sous un pseudo qui nous appartient...
+      allow create: if request.auth != null && request.auth.uid == uid
+        && request.resource.data.uid == uid && (transition() || ownsPseudo());
+      allow update: if request.auth != null && request.auth.uid == uid
+        && request.resource.data.uid == uid
+        && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['pseudo', 'pseudoLower'])
+          || transition() || ownsPseudo());
 
       // ...SAUF le champ "friends" d'un autre, et seulement pour s'y retirer soi-même, ou
       // s'y ajouter en acceptant une demande qu'il nous a envoyée. Personne ne peut donc
@@ -40,6 +79,7 @@ service cloud.firestore {
         && (resource.data.from == request.auth.uid || resource.data.to == request.auth.uid);
       allow create, update: if request.auth != null
         && request.resource.data.from == request.auth.uid
+        && request.resource.data.fromPseudo == myPseudo()
         && id == request.auth.uid + '_' + request.resource.data.to;
     }
 
@@ -51,7 +91,7 @@ service cloud.firestore {
         && request.auth.uid in get(/databases/$(database)/documents/users/$(request.resource.data.to)).data.friends;
     }
     match /messages/{id} {
-      allow create: if leftToFriend();
+      allow create: if leftToFriend() && request.resource.data.fromPseudo == myPseudo();
       allow read, delete: if request.auth != null && resource.data.to == request.auth.uid;
       allow update: if request.auth != null && (
         (resource.data.to == request.auth.uid
@@ -67,11 +107,18 @@ service cloud.firestore {
     // Sessions d'appel (signalisation WebRTC)
     match /calls/{callId} {
       // Seuls l'appelant et l'appelé peuvent lire/écrire la session.
+      // On n'appelle que quelqu'un qui nous a dans sa bande, et sous son vrai pseudo.
       allow create: if request.auth != null
-        && request.resource.data.caller == request.auth.uid;
-      allow read, update, delete: if request.auth != null
+        && request.resource.data.caller == request.auth.uid
+        && request.resource.data.callerPseudo == myPseudo()
+        && request.auth.uid in get(/databases/$(database)/documents/users/$(request.resource.data.callee)).data.friends;
+      allow read, delete: if request.auth != null
         && (resource.data.caller == request.auth.uid
             || resource.data.callee == request.auth.uid);
+      allow update: if request.auth != null
+        && (resource.data.caller == request.auth.uid
+            || resource.data.callee == request.auth.uid)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'answer', 'declined']);
 
       // Candidats ICE (sous-collections)
       // Ils contiennent des adresses IP : réservés aux deux personnes de l'appel. Les

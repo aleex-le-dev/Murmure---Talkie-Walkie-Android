@@ -5,4 +5,5 @@ data class FriendRequest(
     val from: String = "",
     val fromPseudo: String = "",
     val to: String = "",
+    val toPseudo: String = "",
 )

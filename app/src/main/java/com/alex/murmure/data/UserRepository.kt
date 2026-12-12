@@ -9,16 +9,14 @@ import com.google.firebase.firestore.Source
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
-import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.tasks.await
 
 /**
  * Accès aux données utilisateurs/amis dans Firestore.
  *
  * Structure Firestore :
- *   users/{uid}  ->  UserProfile
- * Le champ "pseudoLower" sert aux recherches insensibles à la casse.
+ *   users/{uid}         ->  UserProfile, lisible par sa bande seulement
+ *   pseudos/@{minuscules}  ->  à qui appartient un pseudo : une fiche par pseudo, donc pas de doublon
  */
 class UserRepository(
     private val db: FirebaseFirestore = FirebaseFirestore.getInstance(),
@@ -50,13 +48,9 @@ class UserRepository(
         awaitClose { listener.remove() }
     }
 
-    /** Les profils demandés, en temps réel. */
-    fun watchProfiles(uids: List<String>): Flow<List<UserProfile>> {
-        if (uids.isEmpty()) return flowOf(emptyList())
-        // Firestore limite "whereIn" à 30 éléments ; on découpe par paquets.
-        val chunks = uids.chunked(30).map { watch<UserProfile>(users.whereIn("uid", it)) }
-        return combine(chunks) { it.toList().flatten() }
-    }
+    /** Les profils de ma bande, en temps réel : ceux qui m'ont aussi dans la leur. */
+    fun watchFriends(): Flow<List<UserProfile>> =
+        watch(users.whereArrayContains("friends", uid.orEmpty()))
 
     private inline fun <reified T : Any> watch(query: Query): Flow<List<T>> = callbackFlow {
         val listener = query.addSnapshotListener { snap, e ->
@@ -73,50 +67,76 @@ class UserRepository(
         val pseudo = raw.trim()
         require(pseudo.length >= 3) { "Le pseudo doit faire au moins 3 caractères." }
         require(pseudo.length <= 20) { "Le pseudo doit faire 20 caractères au plus." }
-        require(pseudo.matches(Regex("^[a-zA-Z0-9_.]+$"))) { "Lettres, chiffres, _ et . uniquement." }
-        val same = try {
-            users.whereEqualTo("pseudoLower", pseudo.lowercase()).get(Source.SERVER).await()
+        require(pseudo.matches(PSEUDO)) { "Lettres, chiffres, _ et . uniquement." }
+        val current = try {
+            owner(pseudo).get(Source.SERVER).await()
         } catch (e: FirebaseFirestoreException) {
             throw IllegalStateException("Connexion impossible. Vérifie ton réseau et réessaie.", e)
         }
-        require(same.documents.all { it.id == uid }) { "Ce pseudo est déjà pris." }
+        require(!current.exists() || current.getString("uid") == uid) { "Ce pseudo est déjà pris." }
         return pseudo
     }
 
     /** Change mon pseudo, sans toucher au reste du profil. */
     suspend fun renamePseudo(raw: String) {
-        val me = uid ?: error("Non connecté")
+        val me = currentProfile() ?: error("Non connecté")
         val pseudo = validPseudo(raw)
-        users.document(me).update(
-            mapOf("pseudo" to pseudo, "pseudoLower" to pseudo.lowercase())
-        ).await()
+        // L'ancien n'est libéré que s'il était bien à moi.
+        val old = owner(me.pseudo.ifBlank { pseudo }).takeIf { it != owner(pseudo) }
+            ?.takeIf { it.get().await().getString("uid") == me.uid }
+        db.runBatch { batch ->
+            batch.set(owner(pseudo), mapOf("uid" to me.uid, "pseudo" to pseudo))
+            batch.update(users.document(me.uid), "pseudo", pseudo, "pseudoLower", pseudo.lowercase())
+            old?.let { batch.delete(it) }
+        }.await()
         // Mes invitations en attente portent l'ancien nom. Si l'une vient d'être acceptée,
         // elle n'existe plus : sans conséquence.
         runCatching {
-            requests.whereEqualTo("from", me).get().await().documents.forEach {
+            requests.whereEqualTo("from", me.uid).get().await().documents.forEach {
                 runCatching { it.reference.update("fromPseudo", pseudo).await() }
             }
         }
     }
 
-    /** Crée ou met à jour le profil avec le pseudo choisi. */
-    suspend fun savePseudo(pseudo: String, photoUrl: String) {
+    /** Choisit un pseudo : crée le profil, ou change seulement le nom s'il existe déjà. */
+    suspend fun savePseudo(raw: String, photoUrl: String) {
         val user = auth.currentUser ?: error("Non connecté")
+        if (currentProfile() != null) return renamePseudo(raw)
+        val pseudo = validPseudo(raw)
         val profile = UserProfile(
-            uid = user.uid,
-            pseudo = pseudo,
-            pseudoLower = pseudo.lowercase(),
-            photoUrl = photoUrl,
-            friends = emptyList()
-        )
-        // merge = ne pas écraser la liste d'amis si elle existe déjà
-        users.document(user.uid).set(profile, com.google.firebase.firestore.SetOptions.merge()).await()
+            uid = user.uid, pseudo = pseudo, pseudoLower = pseudo.lowercase(), photoUrl = photoUrl)
+        db.runBatch { batch ->
+            batch.set(owner(pseudo), mapOf("uid" to user.uid, "pseudo" to pseudo))
+            batch.set(users.document(user.uid), profile)
+        }.await()
     }
 
-    /** Cherche un utilisateur par pseudo exact (pour l'ajout d'ami). */
-    suspend fun findByPseudo(pseudo: String): UserProfile? {
-        val q = users.whereEqualTo("pseudoLower", pseudo.lowercase()).limit(1).get().await()
-        return q.documents.firstOrNull()?.toObject(UserProfile::class.java)
+    /** Le « @ » évite les noms que Firestore interdit, comme « __nom__ ». */
+    private fun owner(pseudo: String) = db.collection("pseudos").document("@" + pseudo.lowercase())
+
+    /** Cherche à qui appartient un pseudo (pour inviter). Ne donne accès à rien d'autre du profil. */
+    suspend fun findByPseudo(pseudo: String): PseudoOwner? {
+        if (!pseudo.matches(PSEUDO)) return null
+        owner(pseudo).get().await().toObject(PseudoOwner::class.java)?.let { return it }
+        // Quelqu'un qui n'a pas encore mis l'app à jour n'a pas réservé son pseudo. Refusé, donc
+        // ignoré, une fois la transition terminée (voir firestore.rules).
+        return runCatching {
+            users.whereEqualTo("pseudoLower", pseudo.lowercase()).limit(1).get().await()
+                .documents.firstOrNull()?.toObject(PseudoOwner::class.java)
+        }.getOrNull()
+    }
+
+    /**
+     * Réserve mon pseudo actuel, pour un compte créé avant les réservations. Faux si quelqu'un
+     * d'autre le possède déjà : il faut en choisir un nouveau.
+     */
+    suspend fun claimPseudo(): Boolean {
+        val me = currentProfile() ?: return true
+        if (me.pseudo.isBlank()) return true
+        val current = owner(me.pseudo).get().await()
+        if (current.exists()) return current.getString("uid") == me.uid
+        owner(me.pseudo).set(mapOf("uid" to me.uid, "pseudo" to me.pseudo)).await()
+        return true
     }
 
     private val requests get() = db.collection("friendRequests")
@@ -128,13 +148,14 @@ class UserRepository(
     fun watchSent(): Flow<List<FriendRequest>> = watch(requests.whereEqualTo("from", uid))
 
     /** Envoie une demande : l'ami n'est ajouté qu'une fois qu'elle est acceptée. */
-    suspend fun sendFriendRequest(to: UserProfile) {
+    suspend fun sendFriendRequest(to: PseudoOwner) {
         val me = currentProfile() ?: error("Non connecté")
         if (me.uid == to.uid) error("Impossible de s'ajouter soi-même")
         if (to.uid in me.friends) error("@${to.pseudo} est déjà dans ta bande")
         requests.document("${me.uid}_${to.uid}").set(
             mapOf(
                 "from" to me.uid, "fromPseudo" to me.pseudo, "to" to to.uid,
+                "toPseudo" to to.pseudo,
                 "createdAt" to FieldValue.serverTimestamp()
             )
         ).await()
@@ -209,4 +230,11 @@ class UserRepository(
             .limit(limit).get().await()
             .toObjects(CallRecord::class.java)
     }
+
+    private companion object {
+        val PSEUDO = Regex("[a-zA-Z0-9_.]{3,20}")
+    }
 }
+
+/** À qui appartient un pseudo. */
+data class PseudoOwner(val uid: String = "", val pseudo: String = "")

@@ -20,6 +20,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 
@@ -77,6 +78,7 @@ class CallService : LifecycleService() {
                     launch { announceMessages() }
                     launch { announceAccepted() }
                     launch { signalPresence() }
+                    launch { runCatching { UserRepository().claimPseudo() } }
                 }
                 Nearby.announce(this)
             }
@@ -112,7 +114,8 @@ class CallService : LifecycleService() {
             val accepted = pending intersect friends
             if (accepted.isEmpty()) return
             keep(pending - accepted)
-            repo.watchProfiles(accepted.toList()).first { it.size == accepted.size }.forEach {
+            repo.watchFriends().map { all -> all.filter { it.uid in accepted } }
+                .first { it.size == accepted.size }.forEach {
                 notify(Notifications.NOTIF_ACCEPTED, Notifications.accepted(this@CallService, it.pseudo), it.uid)
             }
         }

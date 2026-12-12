@@ -21,7 +21,8 @@ Pas de numéro à composer : votre voix sort tout de suite chez votre proche, qu
 ## ✨ Fonctionnalités
 
 - 🔐 **Connexion Google** en un geste (Firebase Auth + Credential Manager)
-- 🏷️ **Pseudo unique** et **ajout d'amis** réciproque par pseudo
+- 🏷️ **Pseudo unique**, garanti par le serveur, et **ajout d'amis** réciproque par pseudo
+- 🔒 **Profils visibles de sa bande seulement** (voir `transition()` dans [`firestore.rules`](firestore.rules))
 - 🎙️ **Mains libres** : la voix de l'appelant s'entend aussitôt ; « Répondre » ouvre l'autre micro, sans rien maintenir
 - 📞 **Appels entrants** en plein écran, même téléphone verrouillé (bandeau Répondre/Refuser s'il est utilisé)
 - 📼 **Messages en cas d'absence** : sans réponse, ce qui a été dit arrive en texte et en audio
