@@ -1,97 +1,51 @@
 package com.alex.murmure.ui.screens
 
-import androidx.compose.animation.core.*
-import androidx.compose.foundation.background
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
-import androidx.compose.runtime.*
-import androidx.compose.ui.Alignment
+import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.scale
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
-import com.alex.murmure.ui.theme.Rose
-import com.alex.murmure.ui.theme.Violet
-import com.alex.murmure.ui.theme.VioletLight
+import com.alex.murmure.R
+import com.alex.murmure.ui.components.PrimaryButton
+import com.alex.murmure.ui.components.VoiceMark
+import com.alex.murmure.ui.theme.*
 
 @Composable
-fun SignInScreen(
-    busy: Boolean,
-    error: String?,
-    onSignIn: () -> Unit,
-) {
-    // Petite animation de « respiration » du logo.
-    val infinite = rememberInfiniteTransition(label = "pulse")
-    val scale by infinite.animateFloat(
-        initialValue = 0.96f, targetValue = 1.04f,
-        animationSpec = infiniteRepeatable(tween(1600), RepeatMode.Reverse),
-        label = "scale"
-    )
-
-    Box(
-        Modifier
-            .fillMaxSize()
-            .background(Brush.verticalGradient(listOf(Color(0xFF1A1630), Color(0xFF0E0B1A)))),
-        contentAlignment = Alignment.Center
-    ) {
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            modifier = Modifier.padding(32.dp)
-        ) {
-            Box(
-                Modifier
-                    .size(120.dp)
-                    .scale(scale)
-                    .background(
-                        Brush.linearGradient(listOf(Violet, Rose)),
-                        CircleShape
-                    ),
-                contentAlignment = Alignment.Center
-            ) {
-                Text("💬", style = MaterialTheme.typography.displaySmall)
-            }
-            Spacer(Modifier.height(28.dp))
-            Text(
-                "Murmure",
-                style = MaterialTheme.typography.displaySmall,
-                color = Color.White
-            )
-            Spacer(Modifier.height(8.dp))
-            Text(
-                "Parlez, où que vous soyez.\nUn appui, votre voix arrive.",
-                style = MaterialTheme.typography.bodyLarge,
-                color = VioletLight,
-                textAlign = TextAlign.Center
-            )
-            Spacer(Modifier.height(48.dp))
-
-            Button(
-                onClick = onSignIn,
-                enabled = !busy,
-                shape = RoundedCornerShape(18.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(56.dp)
-            ) {
-                if (busy) {
-                    CircularProgressIndicator(
-                        Modifier.size(22.dp), color = Color.White, strokeWidth = 2.dp
-                    )
-                } else {
-                    Text("Continuer avec Google", fontWeight = FontWeight.SemiBold)
-                }
-            }
-
-            if (error != null) {
+fun SignInScreen(busy: Boolean, error: String?, onSignIn: () -> Unit) {
+    LightSystemIcons()
+    Surface(Modifier.fillMaxSize(), color = CallBackground, contentColor = OnCall) {
+        Column(Modifier.safeDrawingPadding().padding(28.dp)) {
+            Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+                Spacer(Modifier.height(56.dp))
+                VoiceMark(OnCall, Modifier.size(112.dp, 88.dp), animated = true)
+                Spacer(Modifier.height(56.dp))
+                Text("Murmure", style = MaterialTheme.typography.titleLarge, color = OnCallMuted)
+                Spacer(Modifier.height(10.dp))
+                Text("Ta bande, à portée de voix.", style = MaterialTheme.typography.displaySmall)
                 Spacer(Modifier.height(16.dp))
-                Text(error, color = Rose, textAlign = TextAlign.Center,
-                    style = MaterialTheme.typography.bodyMedium)
+                Text(
+                    "Appuie et parle : ta voix sort aussitôt de leur téléphone.",
+                    style = MaterialTheme.typography.bodyLarge, color = OnCallMuted
+                )
             }
+            if (error != null) {
+                Text(error, style = MaterialTheme.typography.bodyMedium, color = Color(0xFFFFC9C0))
+                Spacer(Modifier.height(16.dp))
+            }
+            PrimaryButton(
+                "Continuer avec Google", onSignIn, busy = busy,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = Color.White, contentColor = Color(0xFF10262A),
+                    disabledContainerColor = Color.White.copy(alpha = 0.7f),
+                    disabledContentColor = Color(0xFF10262A)
+                ),
+                icon = { Image(painterResource(R.drawable.ic_google), null, Modifier.size(20.dp)) }
+            )
         }
     }
 }

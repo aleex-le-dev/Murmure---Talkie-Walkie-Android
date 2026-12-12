@@ -6,6 +6,7 @@ import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.ListenerRegistration
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -13,19 +14,26 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import java.util.UUID
 
-enum class CallPhase { IDLE, DIALING, INCOMING, CONNECTING, CONNECTED, ENDED }
+/**
+ * Talkie-walkie : la voix de l'appelant sort dès que la liaison est établie, avant toute
+ * réponse. LISTENING = côté appelant, on est entendu mais l'autre n'a pas encore répondu.
+ * INCOMING = côté appelé, on entend (si `linked`) sans être entendu.
+ */
+enum class CallPhase { IDLE, DIALING, INCOMING, CONNECTING, LISTENING, CONNECTED, ENDED }
 
 data class CallUiState(
     val phase: CallPhase = CallPhase.IDLE,
     val peerUid: String = "",
     val peerPseudo: String = "",
     val callId: String = "",
-    val isTalking: Boolean = false,
     val amCaller: Boolean = false,
+    val linked: Boolean = false,    // liaison audio établie
+    val answered: Boolean = false,  // l'appelé a répondu : son micro est ouvert
+    val connectedAtMs: Long = 0L,   // pour le chronomètre affiché
 )
 
 /**
- * Singleton qui pilote UN appel à la fois. Partagé entre l'écran « Parler » et le
+ * Singleton qui pilote UN appel à la fois. Partagé entre l'écran d'appel et le
  * service d'arrière-plan, pour qu'ils voient le même état.
  */
 object CallManager {
@@ -40,9 +48,9 @@ object CallManager {
     private var callListener: ListenerRegistration? = null
     private var candidateListener: ListenerRegistration? = null
     private var incomingListener: ListenerRegistration? = null
-    private var pendingOffer: String = ""   // offre SDP d'un appel entrant en attente
     private var connectedAtMs: Long = 0L    // horodatage de connexion (pour la durée)
     private var everConnected: Boolean = false
+    private var linkLostJob: Job? = null    // raccroche si la liaison coupée ne revient pas
 
     private val _state = MutableStateFlow(CallUiState())
     val state: StateFlow<CallUiState> = _state.asStateFlow()
@@ -66,13 +74,11 @@ object CallManager {
             val offer = (data["offer"] as? Map<String, Any?>)?.get("sdp") as? String ?: return@listenIncoming
             val callerUid = data["caller"] as? String ?: ""
             val callerPseudo = data["callerPseudo"] as? String ?: "?"
-            // Talkie-walkie : on DÉCROCHE AUTOMATIQUEMENT pour que la voix de l'ami
-            // sorte tout de suite, sans action de l'utilisateur, même app en arrière-plan.
             scope.launch {
-                // Le décrochage est automatique : on n'accepte que les personnes de ma liste.
+                // La voix sort sans action de ma part : réservé aux personnes de ma liste.
                 val friends = runCatching { userRepo.currentProfile()?.friends }.getOrNull()
                 if (friends?.contains(callerUid) == true) {
-                    acceptIncoming(callId, callerUid, callerPseudo, offer)
+                    ring(callId, callerUid, callerPseudo, offer)
                 } else if (friends != null) {
                     runCatching { signaling.setStatus(callId, "ended") }
                 }
@@ -90,20 +96,65 @@ object CallManager {
         scope.launch { runCatching { userRepo.setOnline(false) } }
     }
 
-    /** Accepte l'appel entrant actuellement en attente. */
-    fun acceptPending() {
-        val s = _state.value
-        if (s.phase != CallPhase.INCOMING || pendingOffer.isEmpty()) return
-        acceptIncoming(s.callId, s.peerUid, s.peerPseudo, pendingOffer)
-        pendingOffer = ""
+    /**
+     * Appel entrant : on établit la liaison aussitôt pour entendre l'appelant. Notre micro
+     * n'est ouvert que par [reply].
+     */
+    private fun ring(callId: String, callerUid: String, callerPseudo: String, offerSdp: String) {
+        if (_state.value.phase != CallPhase.IDLE) return
+        _state.value = CallUiState(
+            phase = CallPhase.INCOMING, peerUid = callerUid,
+            peerPseudo = callerPseudo, callId = callId, amCaller = false
+        )
+        // L'appelant peut raccrocher avant qu'on réponde, puis pendant l'appel.
+        callListener = signaling.listenCall(callId, onGone = { endIfCurrent(callId) }) { data ->
+            if (data["status"] == "ended") endIfCurrent(callId)
+        }
+        webrtc = buildWebRtc(callId, fromCaller = false).also { it.start(micOpen = false) }
+        webrtc?.setRemoteOffer(offerSdp) {
+            webrtc?.createAnswer { answerSdp ->
+                scope.launch {
+                    val s = _state.value
+                    if (s.callId != callId) return@launch
+                    val status = if (s.answered) "connected" else "listening"
+                    runCatching { signaling.setAnswer(callId, answerSdp, status) }
+                }
+            }
+            // Candidats écoutés seulement une fois l'offre appliquée, sinon WebRTC les perd.
+            scope.launch {
+                if (_state.value.callId == callId && candidateListener == null) {
+                    candidateListener =
+                        signaling.listenCandidates(callId, fromCaller = true) { addRemote(it) }
+                }
+            }
+        }
+        // Une fois la voix reçue, c'est l'appelant qui décide quand arrêter.
+        scope.launch {
+            kotlinx.coroutines.delay(60_000)
+            val s = _state.value
+            if (s.callId == callId && s.phase == CallPhase.INCOMING && !s.linked) hangUp()
+        }
     }
 
-    fun declinePending() {
+    private fun endIfCurrent(callId: String) {
+        if (_state.value.callId == callId) hangUp()
+    }
+
+    /** « Répondre » : ouvre notre micro. [callId] évite de répondre à un autre appel que celui affiché. */
+    fun reply(callId: String) {
         val s = _state.value
-        if (s.phase != CallPhase.INCOMING) return
-        scope.launch { runCatching { signaling.setStatus(s.callId, "ended") } }
-        pendingOffer = ""
-        _state.value = CallUiState()
+        if (s.phase != CallPhase.INCOMING || s.callId != callId) return
+        _state.value = s.copy(phase = CallPhase.CONNECTING, answered = true)
+        setupAudio()
+        webrtc?.openMic()
+        scope.launch { runCatching { signaling.setStatus(callId, "connected") } }
+        hangUpIfStuck(callId, CallPhase.CONNECTING, 30_000)
+        connectIfReady()
+    }
+
+    fun declinePending(callId: String) {
+        val s = _state.value
+        if (s.phase == CallPhase.INCOMING && s.callId == callId) hangUp()
     }
 
     // ---------- APPELANT ----------
@@ -115,8 +166,8 @@ object CallManager {
             peerPseudo = friendPseudo, callId = callId, amCaller = true
         )
         setupAudio()
-        webrtc = buildWebRtc(callId, fromCaller = true).also { it.start() }
-        watchConnection(callId)
+        webrtc = buildWebRtc(callId, fromCaller = true).also { it.start(micOpen = true) }
+        hangUpIfStuck(callId, CallPhase.DIALING, 45_000)
 
         webrtc?.createOffer { offerSdp ->
             scope.launch {
@@ -130,12 +181,12 @@ object CallManager {
         }
     }
 
-    /** Raccroche si la liaison n'est pas établie à temps (ami injoignable, réseau bloqué). */
-    private fun watchConnection(callId: String) {
+    /** Raccroche si l'appel reste bloqué dans [phase] (pas de réponse, réseau bloqué). */
+    private fun hangUpIfStuck(callId: String, phase: CallPhase, delayMs: Long) {
         scope.launch {
-            kotlinx.coroutines.delay(45_000)
+            kotlinx.coroutines.delay(delayMs)
             val s = _state.value
-            if (s.callId == callId && s.phase in setOf(CallPhase.DIALING, CallPhase.CONNECTING)) hangUp()
+            if (s.callId == callId && s.phase == phase) hangUp()
         }
     }
 
@@ -147,6 +198,7 @@ object CallManager {
             val sdp = answer?.get("sdp") as? String
             if (sdp != null && _state.value.phase == CallPhase.DIALING) {
                 _state.value = _state.value.copy(phase = CallPhase.CONNECTING)
+                hangUpIfStuck(callId, CallPhase.CONNECTING, 30_000)
                 webrtc?.setRemoteAnswer(sdp) {
                     // Un candidat ajouté avant la réponse serait perdu par WebRTC.
                     scope.launch {
@@ -157,43 +209,22 @@ object CallManager {
                     }
                 }
             }
+            // Réponse (une version plus ancienne l'envoie dès la liaison : même effet).
+            if (data["status"] == "connected" && _state.value.callId == callId) {
+                _state.value = _state.value.copy(answered = true)
+                connectIfReady()
+            }
             if (data["status"] == "ended") hangUp()
         }
     }
 
-    // ---------- APPELÉ ----------
-    fun acceptIncoming(callId: String, callerUid: String, callerPseudo: String, offerSdp: String) {
-        // Autorisé depuis IDLE (appel direct) ou INCOMING (on décroche un appel entrant).
-        if (_state.value.phase != CallPhase.IDLE && _state.value.phase != CallPhase.INCOMING) return
-        _state.value = CallUiState(
-            phase = CallPhase.CONNECTING, peerUid = callerUid,
-            peerPseudo = callerPseudo, callId = callId, amCaller = false
-        )
-        setupAudio()
-        webrtc = buildWebRtc(callId, fromCaller = false).also { it.start() }
-
-        webrtc?.setRemoteOffer(offerSdp) {
-            webrtc?.createAnswer { answerSdp ->
-                scope.launch { runCatching { signaling.setAnswer(callId, answerSdp) } }
-            }
-            // Candidats écoutés seulement une fois l'offre appliquée, sinon WebRTC les perd.
-            scope.launch {
-                if (_state.value.callId == callId && candidateListener == null) {
-                    candidateListener =
-                        signaling.listenCandidates(callId, fromCaller = true) { addRemote(it) }
-                }
-            }
-        }
-        watchConnection(callId)
-        callListener = signaling.listenCall(callId) { data ->
-            if (data["status"] == "ended") hangUp()
-        }
-    }
-
-    /** Bouton « Parler » : émet le micro tant que c'est vrai. */
-    fun setTalking(talking: Boolean) {
-        webrtc?.setTalking(talking)
-        _state.value = _state.value.copy(isTalking = talking)
+    /** L'appel commence vraiment quand la liaison est établie ET que l'appelé a répondu. */
+    private fun connectIfReady() {
+        val s = _state.value
+        if (!s.linked || !s.answered || s.phase == CallPhase.CONNECTED) return
+        everConnected = true
+        connectedAtMs = System.currentTimeMillis()
+        _state.value = s.copy(phase = CallPhase.CONNECTED, connectedAtMs = connectedAtMs)
     }
 
     fun hangUp() {
@@ -239,8 +270,25 @@ object CallManager {
         onConnected = {
             scope.launch {
                 if (_state.value.callId != callId) return@launch
-                if (!everConnected) { everConnected = true; connectedAtMs = System.currentTimeMillis() }
-                _state.value = _state.value.copy(phase = CallPhase.CONNECTED)
+                linkLostJob?.cancel()
+                // Côté appelé, pas avant : en mode « communication », Android remplace le
+                // signal d'appel par un simple bip et coupe la vibration.
+                setupAudio()
+                val s = _state.value.copy(linked = true)
+                val heard = s.amCaller && !s.answered && s.phase == CallPhase.CONNECTING
+                _state.value = if (heard) s.copy(phase = CallPhase.LISTENING) else s
+                if (heard) hangUpIfStuck(callId, CallPhase.LISTENING, 180_000)
+                connectIfReady()
+            }
+        },
+        onDisconnected = {
+            scope.launch {
+                if (_state.value.callId != callId) return@launch
+                linkLostJob?.cancel()
+                linkLostJob = scope.launch {
+                    kotlinx.coroutines.delay(15_000)
+                    endIfCurrent(callId)
+                }
             }
         },
         onFailed = { scope.launch { if (_state.value.callId == callId) hangUp() } }
@@ -267,6 +315,7 @@ object CallManager {
     }
 
     private fun cleanup() {
+        linkLostJob?.cancel(); linkLostJob = null
         callListener?.remove(); callListener = null
         candidateListener?.remove(); candidateListener = null
         webrtc?.close(); webrtc = null

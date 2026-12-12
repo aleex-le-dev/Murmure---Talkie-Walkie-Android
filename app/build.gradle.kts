@@ -20,8 +20,8 @@ android {
         applicationId = "com.alex.murmure"
         minSdk = 26          // Android 8.0 — couvre ~98% des appareils
         targetSdk = 35
-        versionCode = 8
-        versionName = "0.8.0"
+        versionCode = 11
+        versionName = "0.11.0"
     }
 
     defaultConfig {
@@ -85,8 +85,8 @@ dependencies {
     implementation(libs.firebase.auth)
     implementation(libs.firebase.firestore)
     implementation(libs.firebase.messaging)
-    // Mises à jour à distance (distribution hors Play Store : à retirer pour une version Play)
-    implementation(libs.firebase.appdistribution)
+    // Annonce des nouvelles versions (voir AppUpdate)
+    implementation(libs.firebase.config)
 
     // Connexion Google (Credential Manager)
     implementation(libs.androidx.credentials)

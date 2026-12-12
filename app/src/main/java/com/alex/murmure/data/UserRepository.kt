@@ -66,7 +66,7 @@ class UserRepository(
     suspend fun sendFriendRequest(to: UserProfile) {
         val me = currentProfile() ?: error("Non connecté")
         if (me.uid == to.uid) error("Impossible de s'ajouter soi-même")
-        if (to.uid in me.friends) error("@${to.pseudo} est déjà dans tes proches")
+        if (to.uid in me.friends) error("@${to.pseudo} est déjà dans ta bande")
         requests.document("${me.uid}_${to.uid}").set(
             mapOf(
                 "from" to me.uid, "fromPseudo" to me.pseudo, "to" to to.uid,

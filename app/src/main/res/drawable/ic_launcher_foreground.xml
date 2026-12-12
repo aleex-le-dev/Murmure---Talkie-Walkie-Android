@@ -3,8 +3,10 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- Bulle de parole blanche, centrée -->
-    <path
-        android:fillColor="#FFFFFF"
-        android:pathData="M54,32c-12.7,0 -23,8.5 -23,19 0,5.8 3.1,11 8.1,14.4 -0.6,3.3 -2.4,6.2 -4.9,8.3 3.8,-0.3 7.4,-1.7 10.4,-3.9 2.9,0.8 6,1.2 9.4,1.2 12.7,0 23,-8.5 23,-19S66.7,32 54,32z" />
+    <!-- Deux crêtes : deux voix, et le M de Murmure -->
+    <path android:fillColor="#FFFFFF" android:pathData="M31.20,46.80a2.80,2.80 0 0 1 5.60,0v14.40a2.80,2.80 0 0 1 -5.60,0z" />
+    <path android:fillColor="#FFFFFF" android:pathData="M41.20,38.80a2.80,2.80 0 0 1 5.60,0v30.40a2.80,2.80 0 0 1 -5.60,0z" />
+    <path android:fillColor="#FFFFFF" android:pathData="M51.20,48.80a2.80,2.80 0 0 1 5.60,0v10.40a2.80,2.80 0 0 1 -5.60,0z" />
+    <path android:fillColor="#FFFFFF" android:pathData="M61.20,38.80a2.80,2.80 0 0 1 5.60,0v30.40a2.80,2.80 0 0 1 -5.60,0z" />
+    <path android:fillColor="#FFFFFF" android:pathData="M71.20,46.80a2.80,2.80 0 0 1 5.60,0v14.40a2.80,2.80 0 0 1 -5.60,0z" />
 </vector>

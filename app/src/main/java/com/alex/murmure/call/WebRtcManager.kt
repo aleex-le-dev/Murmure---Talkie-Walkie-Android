@@ -5,15 +5,15 @@ import com.alex.murmure.BuildConfig
 import org.webrtc.*
 
 /**
- * Enveloppe WebRTC : crée la connexion pair-à-pair, la piste micro (désactivée par
- * défaut = muet), et gère offre/réponse/candidats. Audio uniquement, pas de vidéo.
+ * Enveloppe WebRTC : crée la connexion pair-à-pair, la piste micro, et gère offre/réponse/candidats. Audio uniquement, pas de vidéo.
  *
- * Le micro n'émet QUE lorsque `setTalking(true)` est appelé (bouton « Parler »).
+ * L'appelant émet dès la liaison ; l'appelé seulement après [openMic].
  */
 class WebRtcManager(
     context: Context,
     private val onLocalIceCandidate: (IceCandidate) -> Unit,
     private val onConnected: () -> Unit,
+    private val onDisconnected: () -> Unit,
     private val onFailed: () -> Unit,
 ) {
     private val eglBase: EglBase = EglBase.create()
@@ -51,8 +51,12 @@ class WebRtcManager(
             .createPeerConnectionFactory()
     }
 
-    /** Crée la connexion + la piste micro locale (muette au départ). */
-    fun start() {
+    /**
+     * Crée la connexion + la piste micro locale. Avec [micOpen] = false, double verrou
+     * jusqu'à [openMic] : WebRTC n'enregistre pas, et la piste est coupée. Ne pas se contenter
+     * de détacher la piste (sender.setTrack(null)) : le micro s'ouvrait quand même parfois.
+     */
+    fun start(micOpen: Boolean) {
         val rtcConfig = PeerConnection.RTCConfiguration(iceServers).apply {
             sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
             continualGatheringPolicy =
@@ -67,15 +71,16 @@ class WebRtcManager(
             mandatory.add(MediaConstraints.KeyValuePair("googAutoGainControl", "true"))
         }
         audioSource = factory.createAudioSource(audioConstraints)
-        localAudioTrack = factory.createAudioTrack("mic0", audioSource).apply {
-            setEnabled(false) // muet tant qu'on n'appuie pas sur « Parler »
-        }
+        localAudioTrack = factory.createAudioTrack("mic0", audioSource)
+        setMic(micOpen)
         peerConnection?.addTrack(localAudioTrack, listOf("stream0"))
     }
 
-    /** Active/coupe l'émission du micro (bouton « Parler »). */
-    fun setTalking(talking: Boolean) {
-        localAudioTrack?.setEnabled(talking)
+    fun openMic() = setMic(true)
+
+    private fun setMic(open: Boolean) {
+        localAudioTrack?.setEnabled(open)
+        peerConnection?.setAudioRecording(open)
     }
 
     fun createOffer(onSdp: (String) -> Unit) {
@@ -129,7 +134,8 @@ class WebRtcManager(
         override fun onConnectionChange(newState: PeerConnection.PeerConnectionState) {
             when (newState) {
                 PeerConnection.PeerConnectionState.CONNECTED -> onConnected()
-                // DISCONNECTED peut être passager (changement de réseau) : on attend FAILED.
+                // Peut être passager (changement de réseau), mais FAILED n'arrive pas toujours ensuite.
+                PeerConnection.PeerConnectionState.DISCONNECTED -> onDisconnected()
                 PeerConnection.PeerConnectionState.FAILED -> onFailed()
                 else -> {}
             }

@@ -41,12 +41,12 @@ class SignalingClient(
         ).await()
     }
 
-    /** L'appelé publie sa réponse SDP et passe la session en « connected ». */
-    suspend fun setAnswer(callId: String, answerSdp: String) {
+    /** L'appelé publie sa réponse SDP. [status] : « listening » tant qu'il n'a pas répondu de vive voix. */
+    suspend fun setAnswer(callId: String, answerSdp: String, status: String) {
         callDoc(callId).update(
             mapOf(
                 "answer" to mapOf("type" to "answer", "sdp" to answerSdp),
-                "status" to "connected"
+                "status" to status
             )
         ).await()
     }
@@ -77,13 +77,19 @@ class SignalingClient(
         }
     }
 
-    /** Écoute le document d'appel (réponse SDP, changement de statut). */
+    /**
+     * Écoute le document d'appel (réponse SDP, changement de statut). [onGone] : l'appelant
+     * l'a supprimé en raccrochant (les règles Firestore répondent alors par une erreur).
+     */
     fun listenCall(
         callId: String,
+        onGone: () -> Unit = {},
         onUpdate: (Map<String, Any?>) -> Unit
     ): ListenerRegistration =
-        callDoc(callId).addSnapshotListener { snap, _ ->
-            snap?.data?.let(onUpdate)
+        callDoc(callId).addSnapshotListener { snap, error ->
+            val data = snap?.data
+            if (data != null) onUpdate(data)
+            else if (error != null || snap?.metadata?.isFromCache == false) onGone()
         }
 
     /** Écoute les appels entrants destinés à moi (status = ringing). */

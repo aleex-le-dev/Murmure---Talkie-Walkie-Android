@@ -2,10 +2,10 @@
 
 # 💬 Murmure
 
-### Talkie-walkie privé — un appui, votre voix arrive.
+### Talkie-walkie privé — un appui, et vous vous parlez.
 
 Parlez à vos proches à distance, en direct, d'une simple pression sur un bouton.
-Pas de numéro à composer, pas d'appel qui sonne : juste votre voix, instantanée.
+Pas de numéro à composer : votre voix sort tout de suite chez votre proche, qui répond d'un geste.
 
 ![Kotlin](https://img.shields.io/badge/Kotlin-2.1.0-7F52FF?logo=kotlin&logoColor=white)
 ![Jetpack Compose](https://img.shields.io/badge/Jetpack%20Compose-Material%203-4285F4?logo=jetpackcompose&logoColor=white)
@@ -22,15 +22,15 @@ Pas de numéro à composer, pas d'appel qui sonne : juste votre voix, instantan�
 
 - 🔐 **Connexion Google** en un geste (Firebase Auth + Credential Manager)
 - 🏷️ **Pseudo unique** et **ajout d'amis** réciproque par pseudo
-- 🎙️ **Push-to-talk** : le micro n'émet **que** pendant l'appui sur « Parler »
-- 📞 **Appels entrants** avec notification, même application en arrière-plan
+- 🎙️ **Mains libres** : la voix de l'appelant s'entend aussitôt ; « Répondre » ouvre l'autre micro, sans rien maintenir
+- 📞 **Appels entrants** en plein écran, même téléphone verrouillé (bandeau Répondre/Refuser s'il est utilisé)
 - 🔔 **Réveil push (FCM)** : recevez un appel même l'application fermée
 - 🟢 **Présence en ligne** des proches en temps réel
 - 🕘 **Historique** des appels (sortants, entrants, manqués, durée)
-- 🎨 **Interface Material 3** soignée, thème nuit, animations fluides
+- 🎨 **Interface Material 3**, thèmes clair et sombre selon le téléphone
 
-> **Respect de la vie privée by design** : le micro est coupé par défaut et ne
-> s'active qu'à la pression du bouton (indicateur micro Android visible). Chaque
+> **Respect de la vie privée by design** : le micro ne s'active que pendant
+> un appel que vous avez passé, ou après avoir touché « Répondre » (indicateur micro Android visible). Chaque
 > personne installe l'app sur son propre téléphone et parle en connaissance de cause.
 
 ---
@@ -143,7 +143,9 @@ privé, seules les personnes invitées peuvent l'installer.
 .\publier.ps1 0.3.0 "Ce qui change"
 ```
 
-Chaque personne invitée reçoit un e-mail, et l'app propose la mise à jour à l'ouverture.
+Chaque personne invitée reçoit un e-mail, et une icône de mise à jour apparaît
+en haut de l'app (sous 15 minutes environ) tant que la nouvelle version n'est pas installée.
+Elle ouvre la page de téléchargement dans le navigateur.
 Android demande toujours une confirmation avant d'installer.
 
 > Les APK sont signés avec `~/.android/debug.keystore`. Sauvegardez ce fichier :
@@ -153,9 +155,9 @@ Android demande toujours une confirmation avant d'installer.
 
 ## 🔊 La voix en direct
 
-Le bouton **« Parler »** active la piste micro WebRTC le temps de l'appui, puis la
-coupe. Les deux correspondants ont une ligne ouverte ; chacun « prend la parole »
-à tour de rôle, façon talkie-walkie.
+Dès l'appel, la voix de l'appelant sort du téléphone du proche, sans action de sa part
+(réservé aux personnes de sa liste). Son propre micro reste éteint jusqu'à ce qu'il touche
+**« Répondre »** ; les deux micros restent ensuite ouverts jusqu'à **« Raccrocher »**.
 
 > ⚠️ **TURN requis entre réseaux différents.** Le projet utilise des serveurs **STUN**
 > gratuits (Google), suffisants sur un **même Wi-Fi**. Entre deux réseaux (ex. 4G ↔
@@ -200,7 +202,7 @@ app/src/main/java/com/alex/murmure/
 │   └── Notifications.kt
 └── ui/
     ├── theme/                 Couleurs, typo, Material 3
-    └── screens/               SignIn · Pseudo · Friends · Call · History
+    └── screens/               SignIn · Pseudo · Home (Friends, History) · Call
 functions/                     Cloud Function FCM (Node 20)
 firestore.rules                Règles de sécurité Firestore
 ```
