@@ -26,8 +26,6 @@ fun FriendsContent(
     friends: List<UserProfile>,
     requests: List<FriendRequest>,
     loading: Boolean,
-    updateAvailable: Boolean,
-    onUpdate: () -> Unit,
     onCall: (UserProfile) -> Unit,
     onOpen: (UserProfile) -> Unit,
     onAccept: (FriendRequest) -> Unit,
@@ -42,7 +40,6 @@ fun FriendsContent(
         modifier,
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp)
     ) {
-        if (updateAvailable) item(key = "maj") { UpdateBanner(onUpdate) }
         if (friends.isEmpty() && requests.isEmpty()) item(key = "vide") {
             Box(Modifier.fillParentMaxHeight(0.75f).fillMaxWidth(), Alignment.Center) {
                 if (loading) CircularProgressIndicator()
@@ -76,7 +73,7 @@ internal fun groupShape(index: Int, count: Int): Shape {
 }
 
 @Composable
-private fun UpdateBanner(onUpdate: () -> Unit) {
+internal fun UpdateBanner(onUpdate: () -> Unit) {
     val signals = LocalSignals.current
     Surface(
         onClick = onUpdate, color = signals.notice, contentColor = signals.onNotice,

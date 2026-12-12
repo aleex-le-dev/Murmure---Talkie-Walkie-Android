@@ -2,9 +2,15 @@ package com.alex.murmure.data
 
 import android.util.Log
 import com.alex.murmure.BuildConfig
+import com.google.firebase.remoteconfig.ConfigUpdate
+import com.google.firebase.remoteconfig.ConfigUpdateListener
 import com.google.firebase.remoteconfig.FirebaseRemoteConfig
+import com.google.firebase.remoteconfig.FirebaseRemoteConfigException
 import com.google.firebase.remoteconfig.FirebaseRemoteConfigSettings
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.tasks.await
 
 /**
@@ -24,13 +30,32 @@ object AppUpdate {
     }
 
     /** Page de téléchargement si une version plus récente existe, sinon null. */
-    fun availableUrl(): String? =
+    private fun availableUrl(): String? =
         config.getString("update_url").takeIf {
             it.startsWith("https://") && config.getLong("latest_version_code") > BuildConfig.VERSION_CODE
         }
 
+    /**
+     * La page de téléchargement, puis chaque changement en direct : une version publiée
+     * pendant que l'app est ouverte s'affiche aussitôt, sans attendre les 15 minutes.
+     */
+    fun watch(): Flow<String?> = callbackFlow {
+        trySend(availableUrl())
+        val listener = config.addOnConfigUpdateListener(object : ConfigUpdateListener {
+            override fun onUpdate(configUpdate: ConfigUpdate) {
+                config.activate().addOnCompleteListener { trySend(availableUrl()) }
+            }
+            override fun onError(error: FirebaseRemoteConfigException) {
+                Log.w("MurmureUpdate", "annonce en direct indisponible", error)
+            }
+        })
+        refresh()
+        trySend(availableUrl())
+        awaitClose { listener.remove() }
+    }
+
     /** Hors ligne, on garde simplement la dernière valeur connue. */
-    suspend fun refresh() {
+    private suspend fun refresh() {
         try {
             config.fetchAndActivate().await()
         } catch (e: CancellationException) {

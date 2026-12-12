@@ -63,11 +63,10 @@ fun HomeScreen(
     // Le bandeau n'apparaît que si une version plus récente que celle installée est publiée.
     val context = LocalContext.current
     val uriHandler = LocalUriHandler.current
-    var updateUrl by remember { mutableStateOf(AppUpdate.availableUrl()) }
+    var updateUrl by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(Unit) {
         (context as ComponentActivity).lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            AppUpdate.refresh()
-            updateUrl = AppUpdate.availableUrl()
+            AppUpdate.watch().collect { updateUrl = it }
         }
     }
 
@@ -104,12 +103,12 @@ fun HomeScreen(
     HomeScaffold(
         tab = tab, onTab = { tab = it }, me = me, requestCount = requests.size,
         unreadCount = messages.unread,
+        onUpdate = updateUrl?.let { url -> { runCatching { uriHandler.openUri(url) } } },
         onAccount = { showAccount = true }, onSearch = { showSearch = true }, snackbar = snackbar
     ) { modifier ->
         when (tab) {
             HomeTab.FRIENDS -> FriendsContent(
-                friends, requests, loading, updateAvailable = updateUrl != null,
-                onUpdate = { updateUrl?.let { url -> runCatching { uriHandler.openUri(url) } } },
+                friends, requests, loading,
                 onCall = onStartCall, onOpen = { selected = it },
                 onAccept = friendsVm::accept, onDecline = friendsVm::decline, modifier = modifier
             )
@@ -188,6 +187,8 @@ fun HomeScaffold(
     onAccount: () -> Unit,
     onSearch: () -> Unit,
     snackbar: SnackbarHostState,
+    /** Null s'il n'y a pas de mise à jour. */
+    onUpdate: (() -> Unit)?,
     content: @Composable (Modifier) -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
@@ -235,5 +236,12 @@ fun HomeScaffold(
             }
         },
         snackbarHost = { SnackbarHost(snackbar) }
-    ) { pad -> content(Modifier.padding(pad).fillMaxSize()) }
+    ) { pad ->
+        Column(Modifier.padding(pad).fillMaxSize()) {
+            if (onUpdate != null) Box(Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp)) {
+                UpdateBanner(onUpdate)
+            }
+            content(Modifier.weight(1f).fillMaxWidth())
+        }
+    }
 }
